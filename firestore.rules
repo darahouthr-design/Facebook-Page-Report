@@ -1,0 +1,197 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global primitive helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Validation blueprint: FacebookPage
+    function isValidFacebookPage(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'category',
+          'dailyChatTarget',
+          'dailyCommentTarget',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'category',
+          'pageHandle',
+          'fbPageId',
+          'autoSyncEnabled',
+          'lastSyncedAt',
+          'dailyChatTarget',
+          'dailyCommentTarget',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 50
+        && (!('pageHandle' in data) || (data.pageHandle is string && data.pageHandle.size() <= 80))
+        && (!('fbPageId' in data) || (data.fbPageId is string && data.fbPageId.size() <= 64 && data.fbPageId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('autoSyncEnabled' in data) || data.autoSyncEnabled is bool)
+        && (!('lastSyncedAt' in data) || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 40))
+        && data.dailyChatTarget is int
+        && data.dailyChatTarget >= 0
+        && data.dailyChatTarget <= 100000
+        && data.dailyCommentTarget is int
+        && data.dailyCommentTarget >= 0
+        && data.dailyCommentTarget <= 100000
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: DailyReport
+    function isValidDailyReport(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'pageId',
+          'pageName',
+          'date',
+          'chatCount',
+          'commentCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'pageId',
+          'pageName',
+          'date',
+          'chatCount',
+          'commentCount',
+          'note',
+          'syncSource',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.pageId is string
+        && isValidId(data.pageId)
+        && data.pageName is string
+        && data.pageName.size() >= 1
+        && data.pageName.size() <= 80
+        && data.date is string
+        && data.date.size() == 10
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.chatCount is int
+        && data.chatCount >= 0
+        && data.chatCount <= 1000000
+        && data.commentCount is int
+        && data.commentCount >= 0
+        && data.commentCount <= 1000000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && (!('syncSource' in data) || (data.syncSource is string && data.syncSource in ['manual', 'facebook']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /pages/{pageId} {
+      allow get: if isSignedIn()
+        && isValidId(pageId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(pageId)
+        && isValidFacebookPage(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(pageId)
+        && existing().ownerId == request.auth.uid
+        && isValidFacebookPage(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'pageHandle', 'fbPageId', 'autoSyncEnabled', 'dailyChatTarget', 'dailyCommentTarget', 'isActive', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['autoSyncEnabled', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['lastSyncedAt', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(pageId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /dailyReports/{reportId} {
+      allow get: if isSignedIn()
+        && isValidId(reportId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidDailyReport(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/pages/$(incoming().pageId))
+        && get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.ownerId == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(reportId)
+        && existing().ownerId == request.auth.uid
+        && isValidDailyReport(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().pageId == existing().pageId
+        && incoming().date == existing().date
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['chatCount', 'commentCount', 'note', 'syncSource', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['chatCount', 'commentCount', 'syncSource', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['pageName', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(reportId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

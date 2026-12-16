@@ -1,0 +1,325 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Link2,
+  RefreshCw,
+  Unlink,
+} from 'lucide-react';
+import {
+  getFacebookAuthUrl,
+  isTrustedOAuthOrigin,
+  type FacebookAuthStatus,
+  type ManagedFacebookPage,
+} from '../lib/facebookApi';
+import type { FacebookPage } from '../types/report';
+
+interface FacebookConnectPanelProps {
+  status: FacebookAuthStatus | null;
+  managedPages: ManagedFacebookPage[];
+  trackedPages: FacebookPage[];
+  syncing: boolean;
+  syncMessage: string | null;
+  onRefreshStatus: () => Promise<void>;
+  onDisconnect: () => Promise<void>;
+  onImportFacebookPage: (fbPage: ManagedFacebookPage) => Promise<void>;
+  onSyncNow: (days: number) => Promise<void>;
+  onToggleAutoSync: (page: FacebookPage) => Promise<void>;
+}
+
+export function FacebookConnectPanel({
+  status,
+  managedPages,
+  trackedPages,
+  syncing,
+  syncMessage,
+  onRefreshStatus,
+  onDisconnect,
+  onImportFacebookPage,
+  onSyncNow,
+  onToggleAutoSync,
+}: FacebookConnectPanelProps) {
+  const [connecting, setConnecting] = useState(false);
+  const [importingId, setImportingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const popupRef = useRef<Window | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (!popupRef.current || event.source !== popupRef.current) return;
+
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        stopPolling();
+        popupRef.current = null;
+        setConnecting(false);
+        setError(null);
+        void onRefreshStatus();
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopPolling();
+        popupRef.current = null;
+        setConnecting(false);
+        setError(
+          typeof event.data.error === 'string'
+            ? event.data.error
+            : 'ការភ្ជាប់ Facebook មិនបានសម្រេចទេ។',
+        );
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      stopPolling();
+    };
+  }, [onRefreshStatus]);
+
+  const handleConnect = async () => {
+    setError(null);
+    setConnecting(true);
+    try {
+      const url = await getFacebookAuthUrl();
+      const popup = window.open(url, 'oauth_popup', 'width=600,height=700');
+      if (!popup) {
+        setConnecting(false);
+        setError('កម្មវិធីរុករកបានបិទ Pop-up។ សូមអនុញ្ញាត Pop-up ដើម្បីភ្ជាប់ Facebook។');
+        return;
+      }
+
+      popupRef.current = popup;
+      stopPolling();
+      pollTimerRef.current = window.setInterval(() => {
+        if (!popup.closed) return;
+        stopPolling();
+        popupRef.current = null;
+        setConnecting(false);
+        void onRefreshStatus();
+      }, 500);
+    } catch (err) {
+      setConnecting(false);
+      setError(err instanceof Error ? err.message : 'មានបញ្ហាក្នុងការបើកការភ្ជាប់ Facebook');
+    }
+  };
+
+  const callbackUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/auth/callback`
+      : status?.callbackUrl || '';
+
+  const handleCopyCallback = async () => {
+    if (!callbackUrl) return;
+    try {
+      await navigator.clipboard.writeText(callbackUrl);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
+  const handleImport = async (fbPage: ManagedFacebookPage) => {
+    setImportingId(fbPage.id);
+    setError(null);
+    try {
+      await onImportFacebookPage(fbPage);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'មិនអាចនាំចូល Page Facebook បានទេ។');
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  const linkedByFbId = new Map<string, FacebookPage>();
+  for (const p of trackedPages) {
+    if (p.fbPageId) {
+      linkedByFbId.set(p.fbPageId, p);
+    }
+  }
+
+  return (
+    <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">
+            ភ្ជាប់ Facebook Page ផ្ទាល់ (Auto-Sync ប្រចាំថ្ងៃ)
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            ភ្ជាប់ជាមួយ Meta Graph API ដើម្បីទាញចំនួនអ្នកចូល Chat និង Comment រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ
+          </p>
+        </div>
+
+        {status?.connected ? (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void onSyncNow(2)}
+              disabled={syncing}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <span>{syncing ? 'កំពុងទាញទិន្នន័យ...' : 'ទាញទិន្នន័យថ្ងៃនេះ'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void onSyncNow(7)}
+              disabled={syncing}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              ទាញ ៧ ថ្ងៃចុងក្រោយ
+            </button>
+            <button
+              type="button"
+              onClick={() => void onDisconnect()}
+              disabled={syncing}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Unlink className="w-3.5 h-3.5" />
+              ផ្ដាច់ Facebook
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleConnect()}
+            disabled={connecting || status === null || !status.configured}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 self-start md:self-auto"
+          >
+            <Link2 className="w-4 h-4" />
+            <span>{connecting ? 'កំពុងភ្ជាប់...' : 'ភ្ជាប់គណនី Facebook'}</span>
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+          {error}
+        </div>
+      )}
+
+      {syncMessage && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{syncMessage}</span>
+        </div>
+      )}
+
+      {status && !status.configured && (
+        <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-lg space-y-2.5 text-xs text-amber-900">
+          <p className="font-medium">
+            ត្រូវការកំណត់ Meta App ID និង App Secret ជាមុនសិន ដើម្បីប្រើប្រាស់ការភ្ជាប់ Facebook ដោយផ្ទាល់៖
+          </p>
+          <ol className="list-decimal list-inside space-y-1 text-amber-800">
+            <li>
+              បង្កើត App នៅក្នុង Meta for Developers ហើយបើក Facebook Login for Business
+            </li>
+            <li>
+              ដាក់ Valid OAuth Redirect URI ខាងក្រោមទៅក្នុងការកំណត់ Meta App៖
+            </li>
+          </ol>
+          <div className="flex items-center gap-2 bg-white border border-amber-200 rounded-md px-3 py-2">
+            <code className="font-mono text-[11px] text-slate-800 truncate flex-1">
+              {callbackUrl}
+            </code>
+            <button
+              type="button"
+              onClick={() => void handleCopyCallback()}
+              className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap shrink-0"
+            >
+              {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedUrl ? 'បានចម្លង' : 'ចម្លង'}</span>
+            </button>
+          </div>
+          <p className="text-amber-800">
+            បន្ទាប់មកដាក់ <code className="font-mono font-semibold">FACEBOOK_APP_ID</code> និង{' '}
+            <code className="font-mono font-semibold">FACEBOOK_APP_SECRET</code> នៅក្នុង Settings &gt; Secrets។
+          </p>
+        </div>
+      )}
+
+      {status?.connected && (
+        <div className="border-t border-slate-100 pt-4 space-y-3">
+          <div className="flex items-center justify-between text-xs text-slate-600">
+            <div className="flex items-center gap-2 text-emerald-700 font-medium">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>បានភ្ជាប់គណនី Facebook រួចរាល់</span>
+            </div>
+            <span className="font-mono tabular-nums text-slate-500">
+              Page ដែលអាចទាញបាន: {managedPages.length}
+            </span>
+          </div>
+
+          {managedPages.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">
+              រកមិនឃើញ Page Facebook ដែលគណនីនេះគ្រប់គ្រងទេ។ សូមពិនិត្យសិទ្ធិ Page ពេលភ្ជាប់ម្ដងទៀត។
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+              {managedPages.map((fbPage) => {
+                const linkedPage = linkedByFbId.get(fbPage.id);
+                return (
+                  <div
+                    key={fbPage.id}
+                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-4 py-3 bg-slate-50/40"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-slate-900 truncate">
+                        {fbPage.name}
+                      </div>
+                      <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
+                        <span>{fbPage.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">ID: {fbPage.id}</span>
+                      </div>
+                    </div>
+
+                    {linkedPage ? (
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="text-xs text-slate-600">
+                          ភ្ជាប់ទៅ <strong className="text-slate-900">{linkedPage.name}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void onToggleAutoSync(linkedPage)}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                            linkedPage.autoSyncEnabled
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {linkedPage.autoSyncEnabled ? 'Auto-Sync: បើក' : 'Auto-Sync: បិទ'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleImport(fbPage)}
+                        disabled={importingId === fbPage.id}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>
+                          {importingId === fbPage.id ? 'កំពុងភ្ជាប់...' : 'នាំចូល & បើក Auto-Sync'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

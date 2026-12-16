@@ -1,0 +1,172 @@
+{
+  "entities": {
+    "FacebookPage": {
+      "title": "FacebookPage",
+      "description": "A Facebook Page tracked by the user for daily chat and comment reporting.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this page record."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the Facebook Page."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "description": "Business category of the Facebook Page."
+        },
+        "pageHandle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional Facebook Page URL or handle."
+        },
+        "fbPageId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional connected Meta/Facebook Page ID for automated Graph API sync."
+        },
+        "autoSyncEnabled": {
+          "type": "boolean",
+          "description": "Whether daily automated Graph API sync is enabled for this Page."
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "ISO timestamp of the most recent automatic sync."
+        },
+        "dailyChatTarget": {
+          "type": "integer",
+          "description": "Target chats per day (0 to 100000)."
+        },
+        "dailyCommentTarget": {
+          "type": "integer",
+          "description": "Target comments per day (0 to 100000)."
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether the page is actively tracked."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "category",
+        "dailyChatTarget",
+        "dailyCommentTarget",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyReport": {
+      "title": "DailyReport",
+      "description": "Daily report recording incoming Chat and Comment counts for a specific Facebook Page and date.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owner user."
+        },
+        "pageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent FacebookPage document."
+        },
+        "pageName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Snapshot name of the Facebook Page."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Report date in YYYY-MM-DD format."
+        },
+        "chatCount": {
+          "type": "integer",
+          "description": "Number of people who entered Chat on this date (0 to 1000000)."
+        },
+        "commentCount": {
+          "type": "integer",
+          "description": "Number of Comments received on this date (0 to 1000000)."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional daily note or campaign remark."
+        },
+        "syncSource": {
+          "type": "string",
+          "enum": ["manual", "facebook"],
+          "description": "Indicates whether the report was entered manually or synced from Facebook Graph API."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "pageId",
+        "pageName",
+        "date",
+        "chatCount",
+        "commentCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/pages/{pageId}": {
+      "schema": {
+        "$ref": "#/entities/FacebookPage"
+      },
+      "description": "Stores Facebook Pages tracked by each user."
+    },
+    "/dailyReports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/DailyReport"
+      },
+      "description": "Stores daily Chat and Comment report entries linked to a FacebookPage."
+    }
+  }
+}

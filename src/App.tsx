@@ -1,0 +1,569 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  BarChart3,
+  FilePlus2,
+  FileSpreadsheet,
+  FolderKanban,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  X,
+} from 'lucide-react';
+import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
+import { DailyReportsView } from './components/DailyReportsView';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { LoginScreen } from './components/LoginScreen';
+import { OverviewView } from './components/OverviewView';
+import { PageFormModal } from './components/PageFormModal';
+import { PagesView } from './components/PagesView';
+import { ReportFormModal } from './components/ReportFormModal';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
+import {
+  enumerateDatesBetween,
+  getDateDaysAgo,
+  getTodayDateString,
+} from './lib/dateUtils';
+import {
+  disconnectFacebook,
+  fetchManagedFacebookPages,
+  getFacebookAuthStatus,
+  syncFacebookPages,
+  type FacebookAuthStatus,
+  type ManagedFacebookPage,
+} from './lib/facebookApi';
+import {
+  applySyncedMetricsToFirestore,
+  createPage,
+  deleteDailyReport,
+  deletePageAndReports,
+  seedSampleData,
+  subscribeDailyReports,
+  subscribePages,
+  togglePageActive,
+  togglePageAutoSync,
+  updatePage,
+  upsertDailyReport,
+} from './lib/reportService';
+import type {
+  DailyReport,
+  DailyReportInput,
+  FacebookPage,
+  FacebookPageInput,
+} from './types/report';
+
+type ActiveTab = 'overview' | 'reports' | 'pages';
+
+const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof LayoutDashboard }[] = [
+  { id: 'overview', label: 'ទិដ្ឋភាពទូទៅ', icon: LayoutDashboard },
+  { id: 'reports', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: FileSpreadsheet },
+  { id: 'pages', label: 'គ្រប់គ្រង Page', icon: FolderKanban },
+];
+
+function WorkspaceShell() {
+  const { user, authReady, signOutUser } = useAuth();
+  const uid = user?.uid;
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [pages, setPages] = useState<FacebookPage[]>([]);
+  const [reports, setReports] = useState<DailyReport[]>([]);
+  const [pagesLoaded, setPagesLoaded] = useState(false);
+  const [reportsLoaded, setReportsLoaded] = useState(false);
+  const [firestoreError, setFirestoreError] = useState<Error | null>(null);
+  const [seeding, setSeeding] = useState(false);
+
+  // Facebook OAuth & Sync state
+  const [fbStatus, setFbStatus] = useState<FacebookAuthStatus | null>(null);
+  const [managedFacebookPages, setManagedFacebookPages] = useState<ManagedFacebookPage[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const lastAutoSyncKeyRef = useRef<string>('');
+
+  // Modal states
+  const [reportModalState, setReportModalState] = useState<{
+    isOpen: boolean;
+    pageId?: string;
+    date?: string;
+  }>({ isOpen: false });
+
+  const [pageModalState, setPageModalState] = useState<{
+    isOpen: boolean;
+    editingPage: FacebookPage | null;
+  }>({ isOpen: false, editingPage: null });
+
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'report'; report: DailyReport }
+    | { kind: 'page'; page: FacebookPage }
+    | null
+  >(null);
+  const [deleting, setDeleting] = useState(false);
+
+  if (firestoreError) {
+    throw firestoreError;
+  }
+
+  useEffect(() => {
+    if (!authReady || !uid) {
+      setPages([]);
+      setReports([]);
+      setPagesLoaded(false);
+      setReportsLoaded(false);
+      return;
+    }
+
+    const unsubPages = subscribePages(
+      uid,
+      (nextPages) => {
+        setPages(nextPages);
+        setPagesLoaded(true);
+      },
+      (err) => setFirestoreError(err),
+    );
+
+    const unsubReports = subscribeDailyReports(
+      uid,
+      (nextReports) => {
+        setReports(nextReports);
+        setReportsLoaded(true);
+      },
+      (err) => setFirestoreError(err),
+    );
+
+    return () => {
+      unsubPages();
+      unsubReports();
+    };
+  }, [authReady, uid]);
+
+  const refreshFacebookStatus = useCallback(async () => {
+    try {
+      const nextStatus = await getFacebookAuthStatus();
+      setFbStatus(nextStatus);
+      if (nextStatus.connected) {
+        const fbPages = await fetchManagedFacebookPages();
+        setManagedFacebookPages(fbPages);
+      } else {
+        setManagedFacebookPages([]);
+      }
+    } catch (err) {
+      console.error('Failed to load Facebook status:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    void refreshFacebookStatus();
+  }, [authReady, uid, refreshFacebookStatus]);
+
+  const runSyncForPages = useCallback(
+    async (targetPages: FacebookPage[], days: number, isAuto: boolean) => {
+      if (!uid || targetPages.length === 0) return;
+      const fbIds = targetPages.map((p) => p.fbPageId).filter(Boolean);
+      if (fbIds.length === 0) return;
+
+      const end = getTodayDateString();
+      const start = getDateDaysAgo(Math.max(0, days - 1));
+      const dates = enumerateDatesBetween(start, end);
+
+      setSyncing(true);
+      if (!isAuto) setSyncMessage(null);
+      try {
+        const resp = await syncFacebookPages(fbIds, dates, true);
+        const updatedCount = await applySyncedMetricsToFirestore(
+          uid,
+          targetPages,
+          reports,
+          resp.results,
+          resp.syncedAt,
+        );
+        if (!isAuto || updatedCount > 0) {
+          setSyncMessage(
+            `បានទាញទិន្នន័យពី Facebook ជោគជ័យ (${resp.results.length} កំណត់ត្រា · ធ្វើបច្ចុប្បន្នភាព ${updatedCount} ថ្មី)`,
+          );
+        }
+      } catch (err) {
+        if (!isAuto) {
+          setSyncMessage(
+            err instanceof Error ? err.message : 'មិនអាចទាញទិន្នន័យពី Facebook បានទេ។',
+          );
+        }
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [uid, reports],
+  );
+
+  // Automatic daily sync on mount and every 6 hours while open
+  useEffect(() => {
+    if (!uid || !fbStatus?.connected || !pagesLoaded || !reportsLoaded) return;
+    const today = getTodayDateString();
+    const autoPages = pages.filter((p) => p.isActive && p.fbPageId && p.autoSyncEnabled);
+    if (autoPages.length === 0) return;
+
+    const needsSync = autoPages.some((p) => !p.lastSyncedAt || !p.lastSyncedAt.startsWith(today));
+    const syncKey = `${today}_${autoPages.map((p) => p.id).join(',')}`;
+    if (needsSync && lastAutoSyncKeyRef.current !== syncKey) {
+      lastAutoSyncKeyRef.current = syncKey;
+      void runSyncForPages(autoPages, 2, true);
+    }
+
+    const timer = window.setInterval(() => {
+      const currentDay = getTodayDateString();
+      const activeAuto = pages.filter((p) => p.isActive && p.fbPageId && p.autoSyncEnabled);
+      if (activeAuto.length > 0) {
+        lastAutoSyncKeyRef.current = `${currentDay}_${activeAuto.map((p) => p.id).join(',')}`;
+        void runSyncForPages(activeAuto, 2, true);
+      }
+    }, 6 * 60 * 60 * 1000);
+
+    return () => window.clearInterval(timer);
+  }, [uid, fbStatus?.connected, pagesLoaded, reportsLoaded, pages, runSyncForPages]);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="text-sm text-slate-500">កំពុងផ្ទុកប្រព័ន្ធ...</div>
+      </div>
+    );
+  }
+
+  if (!user || !uid) {
+    return <LoginScreen />;
+  }
+
+  const loadingData = !pagesLoaded || !reportsLoaded;
+  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? '';
+
+  const handleOpenLogReport = (pageId?: string, date?: string) => {
+    if (pages.length === 0) {
+      setPageModalState({ isOpen: true, editingPage: null });
+      return;
+    }
+    setReportModalState({
+      isOpen: true,
+      pageId: pageId ?? pages.find((p) => p.isActive)?.id ?? pages[0]?.id,
+      date: date ?? getTodayDateString(),
+    });
+  };
+
+  const handlePageSubmit = async (input: FacebookPageInput) => {
+    if (pageModalState.editingPage) {
+      await updatePage(
+        uid,
+        pageModalState.editingPage.id,
+        pageModalState.editingPage.name,
+        input,
+      );
+    } else {
+      await createPage(uid, input);
+    }
+  };
+
+  const handleReportSubmit = async (page: FacebookPage, input: DailyReportInput) => {
+    await upsertDailyReport(uid, page, { ...input, syncSource: 'manual' });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      if (deleteTarget.kind === 'report') {
+        await deleteDailyReport(deleteTarget.report.id);
+      } else {
+        await deletePageAndReports(uid, deleteTarget.page.id);
+      }
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleSeedSample = async () => {
+    if (pages.length > 0 || seeding) return;
+    setSeeding(true);
+    try {
+      await seedSampleData(uid);
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleDisconnectFb = async () => {
+    await disconnectFacebook();
+    setManagedFacebookPages([]);
+    setSyncMessage(null);
+    await refreshFacebookStatus();
+  };
+
+  const handleImportFbPage = async (fbPage: ManagedFacebookPage) => {
+    const newPageId = await createPage(uid, {
+      name: fbPage.name,
+      category: fbPage.category || 'អាជីវកម្មទូទៅ',
+      pageHandle: fbPage.link || '',
+      fbPageId: fbPage.id,
+      autoSyncEnabled: true,
+      dailyChatTarget: 30,
+      dailyCommentTarget: 20,
+      isActive: true,
+    });
+
+    const tempPage: FacebookPage = {
+      id: newPageId,
+      ownerId: uid,
+      name: fbPage.name,
+      category: fbPage.category || 'អាជីវកម្មទូទៅ',
+      pageHandle: fbPage.link || '',
+      fbPageId: fbPage.id,
+      autoSyncEnabled: true,
+      lastSyncedAt: '',
+      dailyChatTarget: 30,
+      dailyCommentTarget: 20,
+      isActive: true,
+      createdAt: null,
+      updatedAt: null,
+    };
+
+    await runSyncForPages([tempPage], 7, false);
+  };
+
+  const handleSyncNow = async (days: number) => {
+    const linked = pages.filter((p) => p.isActive && Boolean(p.fbPageId));
+    await runSyncForPages(linked, days, false);
+  };
+
+  const userInitial = (user.displayName || user.email || 'U').charAt(0).toUpperCase();
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Left Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 w-[260px] bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div>
+          <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center shrink-0">
+                <BarChart3 className="w-4 h-4 text-white" />
+              </div>
+              <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+                PagePulse
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              className="p-1.5 text-slate-400 hover:text-slate-700 lg:hidden"
+              aria-label="បិទម៉ឺនុយ"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <nav className="p-3 space-y-1" aria-label="ការរុករកចម្បង">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setMobileNavOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-blue-50 text-blue-700'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* User Footer */}
+        <div className="p-4 border-t border-slate-200">
+          <div className="flex items-center gap-3">
+            {user.photoURL ? (
+              <img
+                src={user.photoURL}
+                alt={user.displayName || 'User avatar'}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-full bg-slate-200 text-slate-700 text-xs font-semibold flex items-center justify-center shrink-0">
+                {userInitial}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-slate-900 truncate">
+                {user.displayName || 'អ្នកប្រើប្រាស់'}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void signOutUser()}
+            className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            ចាកចេញពីគណនី
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar Contract */}
+        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="p-2 -ml-2 text-slate-600 hover:text-slate-900 lg:hidden"
+              aria-label="បើកម៉ឺនុយ"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <span className="text-slate-400 hidden sm:inline whitespace-nowrap">
+                ទំព័រដើម
+              </span>
+              <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
+                /
+              </span>
+              <h1 className="font-semibold text-slate-900 truncate">{activeNavLabel}</h1>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleOpenLogReport()}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+          >
+            <FilePlus2 className="w-4 h-4" />
+            <span>កត់ត្រារបាយការណ៍ថ្ងៃនេះ</span>
+          </button>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
+          {activeTab === 'overview' && (
+            <OverviewView
+              pages={pages}
+              reports={reports}
+              loading={loadingData}
+              seeding={seeding}
+              fbConnected={Boolean(fbStatus?.connected)}
+              syncing={syncing}
+              onSyncNow={handleSyncNow}
+              onSeedSample={handleSeedSample}
+              onOpenNewPage={() => setPageModalState({ isOpen: true, editingPage: null })}
+              onNavigatePages={() => setActiveTab('pages')}
+              onOpenLogReport={handleOpenLogReport}
+              onNavigateReports={() => setActiveTab('reports')}
+            />
+          )}
+
+          {activeTab === 'reports' && (
+            <DailyReportsView
+              pages={pages}
+              reports={reports}
+              loading={loadingData}
+              onOpenLogReport={handleOpenLogReport}
+              onRequestDeleteReport={(report) => setDeleteTarget({ kind: 'report', report })}
+            />
+          )}
+
+          {activeTab === 'pages' && (
+            <PagesView
+              pages={pages}
+              reports={reports}
+              loading={loadingData}
+              fbStatus={fbStatus}
+              managedFacebookPages={managedFacebookPages}
+              syncing={syncing}
+              syncMessage={syncMessage}
+              onRefreshFbStatus={refreshFacebookStatus}
+              onDisconnectFb={handleDisconnectFb}
+              onImportFbPage={handleImportFbPage}
+              onSyncNow={handleSyncNow}
+              onToggleAutoSync={(page) => togglePageAutoSync(page.id, !page.autoSyncEnabled)}
+              onOpenNewPage={() => setPageModalState({ isOpen: true, editingPage: null })}
+              onEditPage={(page) => setPageModalState({ isOpen: true, editingPage: page })}
+              onToggleActive={(page) => togglePageActive(page.id, !page.isActive)}
+              onRequestDeletePage={(page) => setDeleteTarget({ kind: 'page', page })}
+              onOpenLogReport={handleOpenLogReport}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Modals */}
+      <ReportFormModal
+        isOpen={reportModalState.isOpen}
+        pages={pages}
+        existingReports={reports}
+        initialPageId={reportModalState.pageId}
+        initialDate={reportModalState.date}
+        onClose={() => setReportModalState({ isOpen: false })}
+        onSubmit={handleReportSubmit}
+      />
+
+      <PageFormModal
+        isOpen={pageModalState.isOpen}
+        editingPage={pageModalState.editingPage}
+        managedFacebookPages={managedFacebookPages}
+        onClose={() => setPageModalState({ isOpen: false, editingPage: null })}
+        onSubmit={handlePageSubmit}
+      />
+
+      <ConfirmDeleteModal
+        isOpen={deleteTarget !== null}
+        title={
+          deleteTarget?.kind === 'page'
+            ? `លុប Page «${deleteTarget.page.name}»?`
+            : 'លុបរបាយការណ៍ប្រចាំថ្ងៃ?'
+        }
+        description={
+          deleteTarget?.kind === 'page'
+            ? 'ការលុប Page នេះនឹងលុបរបាយការណ៍ប្រចាំថ្ងៃទាំងអស់ដែលពាក់ព័ន្ធជាមួយវា។ សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។'
+            : deleteTarget?.kind === 'report'
+              ? `តើអ្នកប្រាកដជាចង់លុបរបាយការណ៍របស់ «${deleteTarget.report.pageName}» សម្រាប់ថ្ងៃ ${deleteTarget.report.date} មែនទេ?`
+              : ''
+        }
+        deleting={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <WorkspaceShell />
+      </AuthProvider>
+    </ErrorBoundary>
+  );
+}

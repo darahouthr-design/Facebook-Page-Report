@@ -1,0 +1,6 @@
+{
+  "name": "PagePulse — របាយការណ៍ Page Facebook ប្រចាំថ្ងៃ",
+  "description": "កម្មវិធីគ្រប់គ្រង និងតាមដានរបាយការណ៍ Page Facebook ប្រចាំថ្ងៃ សម្រាប់ចំនួនអ្នកចូល Chat និង Comment",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
