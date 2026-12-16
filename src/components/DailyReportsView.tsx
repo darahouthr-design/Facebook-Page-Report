@@ -10,6 +10,7 @@ interface DailyReportsViewProps {
   loading: boolean;
   onOpenLogReport: (pageId?: string, date?: string) => void;
   onRequestDeleteReport: (report: DailyReport) => void;
+  onRequestDeleteAllReports: (reports: DailyReport[]) => void;
 }
 
 export function DailyReportsView({
@@ -18,6 +19,7 @@ export function DailyReportsView({
   loading,
   onOpenLogReport,
   onRequestDeleteReport,
+  onRequestDeleteAllReports,
 }: DailyReportsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [pageFilter, setPageFilter] = useState<string>('all');
@@ -112,7 +114,7 @@ export function DailyReportsView({
           </select>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => exportReportsToCsv(filteredReports)}
@@ -121,6 +123,15 @@ export function DailyReportsView({
           >
             <Download className="w-3.5 h-3.5" />
             ទាញយក CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => onRequestDeleteAllReports(filteredReports)}
+            disabled={filteredReports.length === 0}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            លុបទាំងអស់
           </button>
           <button
             type="button"

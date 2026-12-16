@@ -369,7 +369,7 @@ export async function upsertDailyReport(
       await setDoc(reportRef, {
         ownerId: uid,
         pageId: page.id,
-        pageName: sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX),
+        pageName: sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page',
         date: input.date,
         chatCount,
         commentCount,
@@ -393,7 +393,7 @@ export async function applySyncedMetricsToFirestore(
 ): Promise<number> {
   const pageByFbId = new Map<string, FacebookPage>();
   for (const p of pages) {
-    if (p.fbPageId) {
+    if (p.fbPageId && SCHEMA_LIMITS.ID_PATTERN.test(p.id)) {
       pageByFbId.set(p.fbPageId, p);
     }
   }
@@ -413,11 +413,23 @@ export async function applySyncedMetricsToFirestore(
     if (!SCHEMA_LIMITS.DATE_PATTERN.test(metric.date)) continue;
 
     const reportId = buildReportId(page.id, metric.date);
+    if (!SCHEMA_LIMITS.ID_PATTERN.test(reportId)) continue;
     const reportRef = doc(db, REPORTS_COLLECTION, reportId);
     let existing: Pick<DailyReport, 'chatCount' | 'commentCount' | 'syncSource'> | undefined =
       existingById.get(reportId);
 
     try {
+      let parentExists = verifiedPageExists.get(page.id);
+      if (parentExists === undefined) {
+        const pageSnap = await getDoc(doc(db, PAGES_COLLECTION, page.id));
+        parentExists = pageSnap.exists() && pageSnap.data()?.ownerId === uid;
+        verifiedPageExists.set(page.id, parentExists);
+      }
+      if (!parentExists) {
+        touchedPageIds.delete(page.id);
+        continue;
+      }
+
       if (!existing) {
         const snap = await getDoc(reportRef);
         if (snap.exists()) {
@@ -458,21 +470,10 @@ export async function applySyncedMetricsToFirestore(
           updatedAt: serverTimestamp(),
         });
       } else {
-        let parentExists = verifiedPageExists.get(page.id);
-        if (parentExists === undefined) {
-          const pageSnap = await getDoc(doc(db, PAGES_COLLECTION, page.id));
-          parentExists = pageSnap.exists() && pageSnap.data()?.ownerId === uid;
-          verifiedPageExists.set(page.id, parentExists);
-        }
-        if (!parentExists) {
-          touchedPageIds.delete(page.id);
-          continue;
-        }
-
         await setDoc(reportRef, {
           ownerId: uid,
           pageId: page.id,
-          pageName: sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX),
+          pageName: sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page',
           date: metric.date,
           chatCount,
           commentCount,
@@ -490,6 +491,7 @@ export async function applySyncedMetricsToFirestore(
 
   const safeSyncedAt = sanitizeText(syncedAt, SCHEMA_LIMITS.LAST_SYNCED_MAX);
   for (const pageId of touchedPageIds) {
+    if (verifiedPageExists.get(pageId) !== true) continue;
     const pageRef = doc(db, PAGES_COLLECTION, pageId);
     try {
       await updateDoc(pageRef, {
@@ -514,6 +516,7 @@ export async function applySyncedInteractionsToFirestore(
   pages: FacebookPage[],
   existingInteractions: PageInteraction[],
   interactions: SyncedPageInteraction[],
+  excludedIds?: Set<string>,
 ): Promise<number> {
   if (!interactions || interactions.length === 0) return 0;
 
@@ -563,6 +566,7 @@ export async function applySyncedInteractionsToFirestore(
 
     const interactionId = buildInteractionId(page.id, externalId);
     if (!SCHEMA_LIMITS.ID_PATTERN.test(interactionId) || seenIds.has(interactionId)) continue;
+    if (excludedIds && excludedIds.has(interactionId)) continue;
     seenIds.add(interactionId);
 
     const pageName = sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
@@ -724,6 +728,53 @@ export async function deleteDailyReport(reportId: string): Promise<void> {
     await deleteDoc(reportRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `${REPORTS_COLLECTION}/${reportId}`);
+  }
+}
+
+export async function deleteDailyReportsBatch(reportIds: string[]): Promise<void> {
+  if (reportIds.length === 0) return;
+  const CHUNK = 100;
+  for (let i = 0; i < reportIds.length; i += CHUNK) {
+    const chunk = reportIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    for (const id of chunk) {
+      batch.delete(doc(db, REPORTS_COLLECTION, id));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${REPORTS_COLLECTION}/${chunk[0] ?? ''}`);
+    }
+  }
+}
+
+export async function deletePageInteraction(interactionId: string): Promise<void> {
+  const docRef = doc(db, INTERACTIONS_COLLECTION, interactionId);
+  try {
+    await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${INTERACTIONS_COLLECTION}/${interactionId}`);
+  }
+}
+
+export async function deletePageInteractionsBatch(interactionIds: string[]): Promise<void> {
+  if (interactionIds.length === 0) return;
+  const CHUNK = 100;
+  for (let i = 0; i < interactionIds.length; i += CHUNK) {
+    const chunk = interactionIds.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    for (const id of chunk) {
+      batch.delete(doc(db, INTERACTIONS_COLLECTION, id));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `${INTERACTIONS_COLLECTION}/${chunk[0] ?? ''}`,
+      );
+    }
   }
 }
 

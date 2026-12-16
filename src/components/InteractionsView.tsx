@@ -5,8 +5,10 @@ import {
   Link2,
   MessageCircle,
   MessageSquare,
+  Radio,
   RefreshCw,
   Search,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { exportInteractionsToCsv } from '../lib/csvExport';
@@ -26,10 +28,16 @@ interface InteractionsViewProps {
   loading: boolean;
   fbConnected: boolean;
   syncing: boolean;
+  liveSyncEnabled: boolean;
+  liveSyncing: boolean;
+  lastLiveSyncAt: string | null;
   syncMessage: string | null;
   onSyncNow: (days: number) => Promise<void>;
+  onToggleLiveSync: () => void;
   onAutoSyncRange: (days: number, pageId?: string) => void;
   onNavigatePages: () => void;
+  onRequestDeleteInteraction: (interaction: PageInteraction) => void;
+  onRequestDeleteAllInteractions: (items: PageInteraction[], label: string) => void;
 }
 
 const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
@@ -54,6 +62,15 @@ interface PersonSummary {
   latestOccurredAt: string;
   latestDate: string;
   latestPermalink: string;
+  items: PageInteraction[];
+}
+
+function formatTimeOnly(isoStr: string | null): string {
+  if (!isoStr) return '';
+  const ms = Date.parse(isoStr);
+  if (Number.isNaN(ms)) return '';
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
 }
 
 export function InteractionsView({
@@ -62,10 +79,16 @@ export function InteractionsView({
   loading,
   fbConnected,
   syncing,
+  liveSyncEnabled,
+  liveSyncing,
+  lastLiveSyncAt,
   syncMessage,
   onSyncNow,
+  onToggleLiveSync,
   onAutoSyncRange,
   onNavigatePages,
+  onRequestDeleteInteraction,
+  onRequestDeleteAllInteractions,
 }: InteractionsViewProps) {
   const [selectedPageId, setSelectedPageId] = useState<string>('all');
   const [dateRange, setDateRange] = useState<DateRangeKey>('7d');
@@ -146,11 +169,13 @@ export function InteractionsView({
           latestOccurredAt: item.occurredAt,
           latestDate: item.date,
           latestPermalink: item.permalinkUrl,
+          items: [item],
         });
       } else {
         if (item.interactionType === 'comment') existing.commentCount += 1;
         else existing.chatCount += 1;
         existing.totalCount += 1;
+        existing.items.push(item);
 
         const existingTimeVal = existing.latestOccurredAt || existing.latestDate;
         if (timeVal > existingTimeVal) {
@@ -175,6 +200,8 @@ export function InteractionsView({
     selectedPageId === 'all'
       ? 'គ្រប់ Page ទាំងអស់'
       : pagesById.get(selectedPageId)?.name ?? 'Page Facebook';
+
+  const lastSyncTimeStr = formatTimeOnly(lastLiveSyncAt);
 
   if (loading) {
     return (
@@ -226,19 +253,40 @@ export function InteractionsView({
 
           <div className="flex flex-wrap items-center gap-2">
             {fbConnected && hasLinkedFbPages ? (
-              <button
-                type="button"
-                onClick={() => void onSyncNow(syncDays)}
-                disabled={syncing}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                <span>
-                  {syncing
-                    ? 'កំពុងទាញឈ្មោះពី FB...'
-                    : `ទាញឈ្មោះពី FB (${activeRangeLabel})`}
-                </span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onToggleLiveSync}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                    liveSyncEnabled
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Radio className={`w-3.5 h-3.5 ${liveSyncing ? 'animate-spin' : ''}`} />
+                  <span>
+                    {liveSyncEnabled
+                      ? liveSyncing
+                        ? 'Live Sync: កំពុងទាញ...'
+                        : 'Live Sync: បើក'
+                      : 'Live Sync: បិទ'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void onSyncNow(syncDays)}
+                  disabled={syncing}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                  <span>
+                    {syncing
+                      ? 'កំពុងទាញឈ្មោះពី FB...'
+                      : `ទាញឈ្មោះពី FB (${activeRangeLabel})`}
+                  </span>
+                </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -258,6 +306,21 @@ export function InteractionsView({
             >
               <Download className="w-3.5 h-3.5" />
               <span>ទាញយក CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onRequestDeleteAllInteractions(
+                  filteredInteractions,
+                  `${selectedPageLabel} (${activeRangeLabel})`,
+                )
+              }
+              disabled={filteredInteractions.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>លុបសកម្មភាពទាំងអស់</span>
             </button>
           </div>
         </div>
@@ -324,9 +387,14 @@ export function InteractionsView({
             </div>
           </div>
 
-          <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
-            {formatDisplayDate(start)} – {formatDisplayDate(end)}
-          </span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+            {lastSyncTimeStr && (
+              <span>Live Sync ចុងក្រោយ: {lastSyncTimeStr}</span>
+            )}
+            <span>
+              {formatDisplayDate(start)} – {formatDisplayDate(end)}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -387,7 +455,7 @@ export function InteractionsView({
           </p>
           <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
             {fbConnected && hasLinkedFbPages
-              ? 'ប្រព័ន្ធនឹងទាញដោយស្វ័យប្រវត្តិរៀងរាល់ថ្ងៃ ឬអ្នកអាចចុចប៊ូតុង «ទាញឈ្មោះពី FB» ខាងលើដើម្បីទាញភ្លាមៗ។'
+              ? 'Live Sync នឹងទាញទិន្នន័យដោយស្វ័យប្រវត្តិ ឬអ្នកអាចចុចប៊ូតុង «ទាញឈ្មោះពី FB» ខាងលើដើម្បីទាញភ្លាមៗ។'
               : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «គ្រប់គ្រង Page» ដើម្បីបើកការទាញឈ្មោះអ្នក Comment / Chat ដោយស្វ័យប្រវត្តិ។'}
           </p>
         </div>
@@ -404,7 +472,7 @@ export function InteractionsView({
                   <th className="py-2.5 px-4 text-right">សរុប</th>
                   <th className="py-2.5 px-4">សារចុងក្រោយ</th>
                   <th className="py-2.5 px-4">ពេលវេលាចុងក្រោយ</th>
-                  <th className="py-2.5 px-5 text-right">តំណភ្ជាប់</th>
+                  <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -435,19 +503,30 @@ export function InteractionsView({
                       {formatDisplayDateTime(person.latestOccurredAt, person.latestDate)}
                     </td>
                     <td className="py-2.5 px-5 text-right whitespace-nowrap">
-                      {person.latestPermalink ? (
-                        <a
-                          href={person.latestPermalink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                      <div className="inline-flex items-center justify-end gap-2">
+                        {person.latestPermalink && (
+                          <a
+                            href={person.latestPermalink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                          >
+                            <span>មើល Post</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRequestDeleteAllInteractions(person.items, person.actorName)
+                          }
+                          className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
+                          aria-label={`លុបសកម្មភាពរបស់ ${person.actorName}`}
+                          title="លុប"
                         >
-                          <span>មើល Post</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ) : (
-                        <span className="text-xs text-slate-400">—</span>
-                      )}
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -466,7 +545,7 @@ export function InteractionsView({
                   <th className="py-2.5 px-4">ប្រភេទ</th>
                   <th className="py-2.5 px-4">ឈ្មោះអ្នកប្រើប្រាស់</th>
                   <th className="py-2.5 px-4">ខ្លឹមសារ Comment / Chat</th>
-                  <th className="py-2.5 px-5 text-right">តំណភ្ជាប់</th>
+                  <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -501,19 +580,28 @@ export function InteractionsView({
                       {item.message || <span className="text-slate-400">—</span>}
                     </td>
                     <td className="py-2.5 px-5 text-right whitespace-nowrap">
-                      {item.permalinkUrl ? (
-                        <a
-                          href={item.permalinkUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                      <div className="inline-flex items-center justify-end gap-2">
+                        {item.permalinkUrl && (
+                          <a
+                            href={item.permalinkUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                          >
+                            <span>មើល Post</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteInteraction(item)}
+                          className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
+                          aria-label={`លុបសកម្មភាពរបស់ ${item.actorName}`}
+                          title="លុប"
                         >
-                          <span>មើល Post</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ) : (
-                        <span className="text-xs text-slate-400">—</span>
-                      )}
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

@@ -184,7 +184,7 @@ service cloud.firestore {
     match /pages/{pageId} {
       allow get: if isSignedIn()
         && isValidId(pageId)
-        && existing().ownerId == request.auth.uid;
+        && (resource == null || existing().ownerId == request.auth.uid);
 
       allow list: if isSignedIn()
         && existing().ownerId == request.auth.uid;
@@ -217,7 +217,7 @@ service cloud.firestore {
     match /dailyReports/{reportId} {
       allow get: if isSignedIn()
         && isValidId(reportId)
-        && existing().ownerId == request.auth.uid;
+        && (resource == null || existing().ownerId == request.auth.uid);
 
       allow list: if isSignedIn()
         && existing().ownerId == request.auth.uid;
@@ -253,7 +253,7 @@ service cloud.firestore {
     match /pageInteractions/{interactionId} {
       allow get: if isSignedIn()
         && isValidId(interactionId)
-        && existing().ownerId == request.auth.uid;
+        && (resource == null || existing().ownerId == request.auth.uid);
 
       allow list: if isSignedIn()
         && existing().ownerId == request.auth.uid;

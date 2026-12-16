@@ -10,7 +10,9 @@ import {
   MessageCircle,
   MessageSquare,
   Pencil,
+  Radio,
   RefreshCw,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { DailyTrendChart, type DailyChartPoint } from './DailyTrendChart';
@@ -36,14 +38,21 @@ interface OverviewViewProps {
   seeding: boolean;
   fbConnected: boolean;
   syncing: boolean;
+  liveSyncEnabled: boolean;
+  liveSyncing: boolean;
+  lastLiveSyncAt: string | null;
   syncMessage: string | null;
   onSyncNow: (days: number) => Promise<void>;
   onSyncPage: (page: FacebookPage, days: number) => Promise<void>;
+  onToggleLiveSync: () => void;
   onAutoSyncRange: (days: number, pageId?: string) => void;
   onSeedSample: () => Promise<void>;
   onOpenNewPage: () => void;
   onNavigatePages: () => void;
   onOpenLogReport: (pageId?: string, date?: string) => void;
+  onRequestDeleteReport: (report: DailyReport) => void;
+  onRequestDeleteInteraction: (interaction: PageInteraction) => void;
+  onRequestDeleteAllInteractions: (items: PageInteraction[], label: string) => void;
   onNavigateReports: () => void;
   onNavigateInteractions: () => void;
 }
@@ -56,6 +65,14 @@ const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
   { key: 'month', label: 'ខែនេះ' },
 ];
 
+function formatTimeOnly(isoStr: string | null): string {
+  if (!isoStr) return '';
+  const ms = Date.parse(isoStr);
+  if (Number.isNaN(ms)) return '';
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
 export function OverviewView({
   pages,
   reports,
@@ -64,14 +81,21 @@ export function OverviewView({
   seeding,
   fbConnected,
   syncing,
+  liveSyncEnabled,
+  liveSyncing,
+  lastLiveSyncAt,
   syncMessage,
   onSyncNow,
   onSyncPage,
+  onToggleLiveSync,
   onAutoSyncRange,
   onSeedSample,
   onOpenNewPage,
   onNavigatePages,
   onOpenLogReport,
+  onRequestDeleteReport,
+  onRequestDeleteInteraction,
+  onRequestDeleteAllInteractions,
   onNavigateReports,
   onNavigateInteractions,
 }: OverviewViewProps) {
@@ -294,19 +318,39 @@ export function OverviewView({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {fbConnected && hasLinkedFbPages ? (
-            <button
-              type="button"
-              onClick={() => void onSyncNow(syncDays)}
-              disabled={syncing}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span>
-                {syncing ? 'កំពុងទាញទិន្នន័យ...' : `ទាញទិន្នន័យ FB (${activeRangeLabel})`}
-              </span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onToggleLiveSync}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  liveSyncEnabled
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <Radio className={`w-3.5 h-3.5 ${liveSyncing ? 'animate-spin' : ''}`} />
+                <span>
+                  {liveSyncEnabled
+                    ? liveSyncing
+                      ? 'Live Sync: កំពុងទាញ...'
+                      : 'Live Sync: បើក'
+                    : 'Live Sync: បិទ'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void onSyncNow(syncDays)}
+                disabled={syncing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                <span>
+                  {syncing ? 'កំពុងទាញទិន្នន័យ...' : `ទាញទិន្នន័យ FB (${activeRangeLabel})`}
+                </span>
+              </button>
+            </>
           ) : (
             <button
               type="button"
@@ -318,6 +362,7 @@ export function OverviewView({
             </button>
           )}
           <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+            {lastLiveSyncAt ? `Live: ${formatTimeOnly(lastLiveSyncAt)} · ` : ''}
             {formatDisplayDate(start)} – {formatDisplayDate(end)}
           </span>
         </div>
@@ -612,6 +657,15 @@ export function OverviewView({
                             <Pencil className="w-3.5 h-3.5" />
                             <span>កែប្រែ</span>
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => onRequestDeleteReport(report)}
+                            className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
+                            aria-label={`លុបរបាយការណ៍ ${report.pageName} ថ្ងៃ ${report.date}`}
+                            title="លុប"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -638,7 +692,7 @@ export function OverviewView({
               កំណត់ត្រា)
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() =>
@@ -654,6 +708,20 @@ export function OverviewView({
             >
               <Download className="w-3.5 h-3.5" />
               <span>ទាញយក CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onRequestDeleteAllInteractions(
+                  filteredInteractions,
+                  `${selectedPageId === 'all' ? 'គ្រប់ Page ទាំងអស់' : pagesById.get(selectedPageId)?.name ?? 'Page Facebook'} (${activeRangeLabel})`,
+                )
+              }
+              disabled={filteredInteractions.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>លុបសកម្មភាពទាំងអស់</span>
             </button>
             <button
               type="button"
@@ -689,7 +757,7 @@ export function OverviewView({
                   <th className="py-2.5 px-4">ប្រភេទ</th>
                   <th className="py-2.5 px-4">ឈ្មោះអ្នកប្រើប្រាស់</th>
                   <th className="py-2.5 px-4">ខ្លឹមសារ Comment / Chat</th>
-                  <th className="py-2.5 px-5 text-right">តំណភ្ជាប់</th>
+                  <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -724,19 +792,28 @@ export function OverviewView({
                       {item.message || <span className="text-slate-400">—</span>}
                     </td>
                     <td className="py-2.5 px-5 text-right whitespace-nowrap">
-                      {item.permalinkUrl ? (
-                        <a
-                          href={item.permalinkUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                      <div className="inline-flex items-center justify-end gap-2">
+                        {item.permalinkUrl && (
+                          <a
+                            href={item.permalinkUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                          >
+                            <span>មើល Post</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteInteraction(item)}
+                          className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
+                          aria-label={`លុបសកម្មភាពរបស់ ${item.actorName}`}
+                          title="លុប"
                         >
-                          <span>មើល Post</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ) : (
-                        <span className="text-xs text-slate-400">—</span>
-                      )}
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -755,6 +832,8 @@ export function OverviewView({
           syncing={syncing}
           onSyncPage={onSyncPage}
           onAutoSyncPageRange={(page, days) => onAutoSyncRange(days, page.id)}
+          onRequestDeleteInteraction={onRequestDeleteInteraction}
+          onRequestDeleteAllInteractions={onRequestDeleteAllInteractions}
           onClose={() => setSelectedInteractionPage(null)}
         />
       )}

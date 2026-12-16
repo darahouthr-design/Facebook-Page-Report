@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Radio,
   Users,
   X,
 } from 'lucide-react';
@@ -37,7 +38,10 @@ import {
   applySyncedMetricsToFirestore,
   createPage,
   deleteDailyReport,
+  deleteDailyReportsBatch,
   deletePageAndReports,
+  deletePageInteraction,
+  deletePageInteractionsBatch,
   seedSampleData,
   subscribeDailyReports,
   subscribePageInteractions,
@@ -58,6 +62,35 @@ import type {
 type ActiveTab = 'overview' | 'reports' | 'interactions' | 'pages';
 
 const AUTO_SYNC_TTL_MS = 15 * 60 * 1000;
+const LIVE_SYNC_INTERVAL_MS = 60 * 1000;
+const LIVE_SYNC_STORAGE_KEY = 'pagepulse_live_sync_enabled';
+
+function getDeletedInteractionsStorageKey(uid: string): string {
+  return `pagepulse_deleted_interactions_${uid}`;
+}
+
+function loadDeletedInteractionIds(uid: string): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(getDeletedInteractionsStorageKey(uid));
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((x): x is string => typeof x === 'string').slice(-2000));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return new Set();
+}
+
+function saveDeletedInteractionIds(uid: string, ids: Set<string>): void {
+  try {
+    const arr = Array.from(ids).slice(-2000);
+    window.localStorage.setItem(getDeletedInteractionsStorageKey(uid), JSON.stringify(arr));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'ទិដ្ឋភាពទូទៅ', icon: LayoutDashboard },
@@ -87,14 +120,26 @@ function WorkspaceShell() {
   const [fbStatusError, setFbStatusError] = useState<string | null>(null);
   const [managedFacebookPages, setManagedFacebookPages] = useState<ManagedFacebookPage[]>([]);
   const [syncing, setSyncing] = useState(false);
+  const [liveSyncing, setLiveSyncing] = useState(false);
+  const [liveSyncEnabled, setLiveSyncEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(LIVE_SYNC_STORAGE_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [lastLiveSyncAt, setLastLiveSyncAt] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const autoSyncedKeysRef = useRef<Set<string>>(new Set());
   const maxSyncedWindowRef = useRef<Map<string, { days: number; syncedAtMs: number }>>(new Map());
+  const deletedInteractionIdsRef = useRef<Set<string>>(new Set());
   const importingFbIdsRef = useRef<Set<string>>(new Set());
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pagesRef = useRef<FacebookPage[]>(pages);
   const reportsRef = useRef<DailyReport[]>(reports);
   const interactionsRef = useRef<PageInteraction[]>(interactions);
+  const lastLiveSyncMsRef = useRef<number>(0);
 
   useEffect(() => {
     pagesRef.current = pages;
@@ -122,7 +167,10 @@ function WorkspaceShell() {
 
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'report'; report: DailyReport }
+    | { kind: 'reports-bulk'; reports: DailyReport[] }
     | { kind: 'page'; page: FacebookPage }
+    | { kind: 'interaction'; interaction: PageInteraction }
+    | { kind: 'interactions-bulk'; interactions: PageInteraction[]; label: string }
     | null
   >(null);
   const [deleting, setDeleting] = useState(false);
@@ -139,9 +187,14 @@ function WorkspaceShell() {
       setPagesLoaded(false);
       setReportsLoaded(false);
       setInteractionsLoaded(false);
+      setLastLiveSyncAt(null);
+      lastLiveSyncMsRef.current = 0;
+      deletedInteractionIdsRef.current = new Set();
       maxSyncedWindowRef.current.clear();
       return;
     }
+
+    deletedInteractionIdsRef.current = loadDeletedInteractionIds(uid);
 
     const unsubPages = subscribePages(
       uid,
@@ -204,7 +257,12 @@ function WorkspaceShell() {
   }, [authReady, uid, refreshFacebookStatus]);
 
   const runSyncForPages = useCallback(
-    async (targetPages: FacebookPage[], days: number, isAuto: boolean) => {
+    async (
+      targetPages: FacebookPage[],
+      days: number,
+      isAuto: boolean,
+      isLiveTick = false,
+    ) => {
       if (!uid || targetPages.length === 0) return;
       const fbIds = targetPages.map((p) => p.fbPageId).filter(Boolean);
       if (fbIds.length === 0) return;
@@ -216,24 +274,48 @@ function WorkspaceShell() {
           const start = getDateDaysAgo(Math.max(0, days - 1));
           const dates = enumerateDatesBetween(start, end);
 
-          setSyncing(true);
-          if (!isAuto) setSyncMessage(null);
+          if (!isAuto) {
+            const pagePrefixes = targetPages.map((p) => `${p.id}_`);
+            let changed = false;
+            for (const existingDeletedId of Array.from(deletedInteractionIdsRef.current)) {
+              if (pagePrefixes.some((prefix) => existingDeletedId.startsWith(prefix))) {
+                deletedInteractionIdsRef.current.delete(existingDeletedId);
+                changed = true;
+              }
+            }
+            if (changed) {
+              saveDeletedInteractionIds(uid, deletedInteractionIdsRef.current);
+            }
+          }
+
+          if (isLiveTick) {
+            setLiveSyncing(true);
+          } else {
+            setSyncing(true);
+            if (!isAuto) setSyncMessage(null);
+          }
+
           try {
             const resp = await syncFacebookPages(fbIds, dates, true);
+            const currentPageIds = new Set(pagesRef.current.map((p) => p.id));
+            const activeTargetPages = targetPages.filter((p) => currentPageIds.has(p.id));
             const updatedCount = await applySyncedMetricsToFirestore(
               uid,
-              targetPages,
+              activeTargetPages,
               reportsRef.current,
               resp.results,
               resp.syncedAt,
             );
             const savedInteractions = await applySyncedInteractionsToFirestore(
               uid,
-              targetPages,
+              activeTargetPages,
               interactionsRef.current,
               resp.interactions ?? [],
+              isAuto ? deletedInteractionIdsRef.current : undefined,
             );
             const nowMs = Date.now();
+            lastLiveSyncMsRef.current = nowMs;
+            setLastLiveSyncAt(resp.syncedAt || new Date(nowMs).toISOString());
             for (const p of targetPages) {
               const prev = maxSyncedWindowRef.current.get(p.id);
               const nextDays =
@@ -242,7 +324,7 @@ function WorkspaceShell() {
                   : days;
               maxSyncedWindowRef.current.set(p.id, { days: nextDays, syncedAtMs: nowMs });
             }
-            if (!isAuto || updatedCount > 0 || savedInteractions > 0) {
+            if (!isAuto || (!isLiveTick && (updatedCount > 0 || savedInteractions > 0))) {
               const chatUnavailable =
                 resp.results.length > 0 && resp.results.some((r) => r.chatSynced === false);
               if (resp.results.length === 0 && resp.errors.length > 0) {
@@ -266,7 +348,11 @@ function WorkspaceShell() {
               console.error('Auto-sync failed:', err);
             }
           } finally {
-            setSyncing(false);
+            if (isLiveTick) {
+              setLiveSyncing(false);
+            } else {
+              setSyncing(false);
+            }
           }
         });
 
@@ -315,16 +401,15 @@ function WorkspaceShell() {
     [uid, fbStatus?.connected, pagesLoaded, reportsLoaded, interactionsLoaded, runSyncForPages],
   );
 
-  // Automatic daily sync on mount, tab focus, and every 15 minutes while open
+  // Automatic initial sync + Live Sync every 60 seconds while active tab is visible
   useEffect(() => {
     if (!uid || !fbStatus?.connected || !pagesLoaded || !reportsLoaded || !interactionsLoaded) {
       return;
     }
 
-    const runFreshAutoSync = (forceIntervalCheck: boolean) => {
+    const runInitialCheck = () => {
       const today = getTodayDateString();
       const nowMs = Date.now();
-
       const missingInteractionsPages: FacebookPage[] = [];
       const dailyRefreshPages: FacebookPage[] = [];
 
@@ -334,14 +419,14 @@ function WorkspaceShell() {
 
         const hasInteractions = interactionsRef.current.some((i) => i.pageId === p.id);
         const lastSyncMs = p.lastSyncedAt ? Date.parse(p.lastSyncedAt) : NaN;
-        const isStale = Number.isNaN(lastSyncMs) || nowMs - lastSyncMs >= AUTO_SYNC_TTL_MS;
+        const isStale = Number.isNaN(lastSyncMs) || nowMs - lastSyncMs >= LIVE_SYNC_INTERVAL_MS;
         const key = `${today}_${p.id}`;
 
         if (!hasInteractions && !autoSyncedKeysRef.current.has(`init_${p.id}`)) {
           autoSyncedKeysRef.current.add(`init_${p.id}`);
           autoSyncedKeysRef.current.add(key);
           missingInteractionsPages.push(p);
-        } else if (forceIntervalCheck ? isStale : !autoSyncedKeysRef.current.has(key) && isStale) {
+        } else if (!autoSyncedKeysRef.current.has(key) && isStale) {
           autoSyncedKeysRef.current.add(key);
           dailyRefreshPages.push(p);
         }
@@ -351,7 +436,7 @@ function WorkspaceShell() {
         for (const p of missingInteractionsPages) {
           maxSyncedWindowRef.current.set(p.id, { days: 7, syncedAtMs: nowMs });
         }
-        void runSyncForPages(missingInteractionsPages, 7, true);
+        void runSyncForPages(missingInteractionsPages, 7, true, false);
       }
 
       if (dailyRefreshPages.length > 0) {
@@ -362,19 +447,35 @@ function WorkspaceShell() {
             syncedAtMs: nowMs,
           });
         }
-        void runSyncForPages(dailyRefreshPages, 2, true);
+        void runSyncForPages(dailyRefreshPages, 2, true, true);
       }
     };
 
-    runFreshAutoSync(false);
+    runInitialCheck();
 
-    const timer = window.setInterval(() => {
-      runFreshAutoSync(true);
-    }, AUTO_SYNC_TTL_MS);
+    if (!liveSyncEnabled) return;
+
+    const runLiveTick = () => {
+      if (document.visibilityState !== 'visible') return;
+      const activeAuto = pagesRef.current.filter(
+        (p) =>
+          p.isActive &&
+          p.fbPageId &&
+          p.autoSyncEnabled &&
+          !importingFbIdsRef.current.has(p.fbPageId),
+      );
+      if (activeAuto.length === 0) return;
+      void runSyncForPages(activeAuto, 2, true, true);
+    };
+
+    const timer = window.setInterval(runLiveTick, LIVE_SYNC_INTERVAL_MS);
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        runFreshAutoSync(true);
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastLiveSyncMsRef.current >= LIVE_SYNC_INTERVAL_MS
+      ) {
+        runLiveTick();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -383,7 +484,16 @@ function WorkspaceShell() {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [uid, fbStatus?.connected, pagesLoaded, reportsLoaded, interactionsLoaded, pages, runSyncForPages]);
+  }, [
+    uid,
+    fbStatus?.connected,
+    liveSyncEnabled,
+    pagesLoaded,
+    reportsLoaded,
+    interactionsLoaded,
+    pages,
+    runSyncForPages,
+  ]);
 
   if (!authReady) {
     return (
@@ -435,6 +545,18 @@ function WorkspaceShell() {
     try {
       if (deleteTarget.kind === 'report') {
         await deleteDailyReport(deleteTarget.report.id);
+      } else if (deleteTarget.kind === 'reports-bulk') {
+        await deleteDailyReportsBatch(deleteTarget.reports.map((r) => r.id));
+      } else if (deleteTarget.kind === 'interaction') {
+        deletedInteractionIdsRef.current.add(deleteTarget.interaction.id);
+        saveDeletedInteractionIds(uid, deletedInteractionIdsRef.current);
+        await deletePageInteraction(deleteTarget.interaction.id);
+      } else if (deleteTarget.kind === 'interactions-bulk') {
+        for (const item of deleteTarget.interactions) {
+          deletedInteractionIdsRef.current.add(item.id);
+        }
+        saveDeletedInteractionIds(uid, deletedInteractionIdsRef.current);
+        await deletePageInteractionsBatch(deleteTarget.interactions.map((i) => i.id));
       } else {
         await deletePageAndReports(uid, deleteTarget.page.id);
       }
@@ -504,13 +626,35 @@ function WorkspaceShell() {
 
   const handleSyncNow = async (days: number) => {
     const linked = pages.filter((p) => p.isActive && Boolean(p.fbPageId));
-    await runSyncForPages(linked, days, false);
+    await runSyncForPages(linked, days, false, false);
   };
 
   const handleSyncSinglePage = async (page: FacebookPage, days: number) => {
     if (!page.fbPageId) return;
-    await runSyncForPages([page], days, false);
+    await runSyncForPages([page], days, false, false);
   };
+
+  const handleToggleLiveSync = () => {
+    const next = !liveSyncEnabled;
+    setLiveSyncEnabled(next);
+    try {
+      window.localStorage.setItem(LIVE_SYNC_STORAGE_KEY, String(next));
+    } catch {
+      // Ignore storage error
+    }
+    if (next && fbStatus?.connected) {
+      const activeAuto = pagesRef.current.filter(
+        (p) => p.isActive && Boolean(p.fbPageId) && p.autoSyncEnabled,
+      );
+      if (activeAuto.length > 0) {
+        void runSyncForPages(activeAuto, 2, true, true);
+      }
+    }
+  };
+
+  const hasAutoSyncPages = pages.some(
+    (p) => p.isActive && Boolean(p.fbPageId) && p.autoSyncEnabled,
+  );
 
   const userInitial = (user.displayName || user.email || 'U').charAt(0).toUpperCase();
 
@@ -637,14 +781,36 @@ function WorkspaceShell() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => handleOpenLogReport()}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
-          >
-            <FilePlus2 className="w-4 h-4" />
-            <span>កត់ត្រារបាយការណ៍ថ្ងៃនេះ</span>
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {fbStatus?.connected && hasAutoSyncPages && (
+              <button
+                type="button"
+                onClick={handleToggleLiveSync}
+                className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  liveSyncEnabled
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <Radio className={`w-3.5 h-3.5 ${liveSyncing ? 'animate-spin' : ''}`} />
+                <span>
+                  {liveSyncEnabled
+                    ? liveSyncing
+                      ? 'Live Sync...'
+                      : 'Live Sync: បើក'
+                    : 'Live Sync: បិទ'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handleOpenLogReport()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <FilePlus2 className="w-4 h-4" />
+              <span>កត់ត្រារបាយការណ៍ថ្ងៃនេះ</span>
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
@@ -657,14 +823,25 @@ function WorkspaceShell() {
               seeding={seeding}
               fbConnected={Boolean(fbStatus?.connected)}
               syncing={syncing}
+              liveSyncEnabled={liveSyncEnabled}
+              liveSyncing={liveSyncing}
+              lastLiveSyncAt={lastLiveSyncAt}
               syncMessage={syncMessage}
               onSyncNow={handleSyncNow}
               onSyncPage={handleSyncSinglePage}
+              onToggleLiveSync={handleToggleLiveSync}
               onAutoSyncRange={ensureRangeSynced}
               onSeedSample={handleSeedSample}
               onOpenNewPage={() => setPageModalState({ isOpen: true, editingPage: null })}
               onNavigatePages={() => setActiveTab('pages')}
               onOpenLogReport={handleOpenLogReport}
+              onRequestDeleteReport={(report) => setDeleteTarget({ kind: 'report', report })}
+              onRequestDeleteInteraction={(interaction) =>
+                setDeleteTarget({ kind: 'interaction', interaction })
+              }
+              onRequestDeleteAllInteractions={(items, label) =>
+                setDeleteTarget({ kind: 'interactions-bulk', interactions: items, label })
+              }
               onNavigateReports={() => setActiveTab('reports')}
               onNavigateInteractions={() => setActiveTab('interactions')}
             />
@@ -677,6 +854,9 @@ function WorkspaceShell() {
               loading={loadingData}
               onOpenLogReport={handleOpenLogReport}
               onRequestDeleteReport={(report) => setDeleteTarget({ kind: 'report', report })}
+              onRequestDeleteAllReports={(items) =>
+                setDeleteTarget({ kind: 'reports-bulk', reports: items })
+              }
             />
           )}
 
@@ -687,10 +867,20 @@ function WorkspaceShell() {
               loading={loadingData}
               fbConnected={Boolean(fbStatus?.connected)}
               syncing={syncing}
+              liveSyncEnabled={liveSyncEnabled}
+              liveSyncing={liveSyncing}
+              lastLiveSyncAt={lastLiveSyncAt}
               syncMessage={syncMessage}
               onSyncNow={handleSyncNow}
+              onToggleLiveSync={handleToggleLiveSync}
               onAutoSyncRange={ensureRangeSynced}
               onNavigatePages={() => setActiveTab('pages')}
+              onRequestDeleteInteraction={(interaction) =>
+                setDeleteTarget({ kind: 'interaction', interaction })
+              }
+              onRequestDeleteAllInteractions={(items, label) =>
+                setDeleteTarget({ kind: 'interactions-bulk', interactions: items, label })
+              }
             />
           )}
 
@@ -743,14 +933,26 @@ function WorkspaceShell() {
         title={
           deleteTarget?.kind === 'page'
             ? `លុប Page «${deleteTarget.page.name}»?`
-            : 'លុបរបាយការណ៍ប្រចាំថ្ងៃ?'
+            : deleteTarget?.kind === 'reports-bulk'
+              ? `លុបរបាយការណ៍ប្រចាំថ្ងៃទាំងអស់ (${deleteTarget.reports.length})?`
+              : deleteTarget?.kind === 'interaction'
+                ? `លុបសកម្មភាពរបស់ «${deleteTarget.interaction.actorName}»?`
+                : deleteTarget?.kind === 'interactions-bulk'
+                  ? `លុបសកម្មភាពទាំងអស់ (${deleteTarget.interactions.length})?`
+                  : 'លុបរបាយការណ៍ប្រចាំថ្ងៃ?'
         }
         description={
           deleteTarget?.kind === 'page'
-            ? 'ការលុប Page នេះនឹងលុបរបាយការណ៍ប្រចាំថ្ងៃទាំងអស់ដែលពាក់ព័ន្ធជាមួយវា។ សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។'
-            : deleteTarget?.kind === 'report'
-              ? `តើអ្នកប្រាកដជាចង់លុបរបាយការណ៍របស់ «${deleteTarget.report.pageName}» សម្រាប់ថ្ងៃ ${deleteTarget.report.date} មែនទេ?`
-              : ''
+            ? 'ការលុប Page នេះនឹងលុបរបាយការណ៍ប្រចាំថ្ងៃ និងសកម្មភាពទាំងអស់ដែលពាក់ព័ន្ធជាមួយវា។ សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។'
+            : deleteTarget?.kind === 'reports-bulk'
+              ? `តើអ្នកប្រាកដជាចង់លុបរបាយការណ៍ប្រចាំថ្ងៃចំនួន ${deleteTarget.reports.length} កំណត់ត្រាដែលកំពុងបង្ហាញមែនទេ?`
+              : deleteTarget?.kind === 'interaction'
+                ? `តើអ្នកប្រាកដជាចង់លុបសកម្មភាព ${deleteTarget.interaction.interactionType === 'chat' ? 'Chat' : 'Comment'} របស់ «${deleteTarget.interaction.actorName}» ថ្ងៃ ${deleteTarget.interaction.date} មែនទេ?`
+                : deleteTarget?.kind === 'interactions-bulk'
+                  ? `តើអ្នកប្រាកដជាចង់លុបសកម្មភាពទាំងអស់ចំនួន ${deleteTarget.interactions.length} កំណត់ត្រាសម្រាប់ «${deleteTarget.label}» មែនទេ? Live Sync នឹងមិនទាញសកម្មភាពដែលបានលុបទាំងនេះមកវិញដោយស្វ័យប្រវត្តិទេ លើកលែងតែអ្នកចុច «ទាញឈ្មោះពី FB» ដោយដៃ។`
+                  : deleteTarget?.kind === 'report'
+                    ? `តើអ្នកប្រាកដជាចង់លុបរបាយការណ៍របស់ «${deleteTarget.report.pageName}» សម្រាប់ថ្ងៃ ${deleteTarget.report.date} មែនទេ?`
+                    : ''
         }
         deleting={deleting}
         onCancel={() => setDeleteTarget(null)}
