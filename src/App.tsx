@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  BarChart3,
   FilePlus2,
   FileSpreadsheet,
   FolderKanban,
@@ -354,11 +353,14 @@ function WorkspaceShell() {
       >
         <div>
           <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center shrink-0">
-                <BarChart3 className="w-4 h-4 text-white" />
-              </div>
-              <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src="/assets/aistudio/Facebook_Page_Analytics_Report1_feec98c9.png"
+                alt="Facebook Page Report Logo"
+                referrerPolicy="no-referrer"
+                className="w-10 h-10 rounded-xl object-cover shrink-0"
+              />
+              <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
                 PagePulse
               </span>
             </div>

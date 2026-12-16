@@ -1,4 +1,4 @@
-import { BarChart3, Check, MessageCircle, MessageSquare } from 'lucide-react';
+import { Check, MessageCircle, MessageSquare } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 
 export function LoginScreen() {
@@ -10,10 +10,13 @@ export function LoginScreen() {
         {/* Left: Product value & features */}
         <div className="p-8 sm:p-10 bg-slate-900 text-white flex flex-col justify-between">
           <div>
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center">
-                <BarChart3 className="w-4 h-4 text-white" />
-              </div>
+            <div className="inline-flex items-center gap-3">
+              <img
+                src="/assets/aistudio/Facebook_Page_Analytics_Report1_feec98c9.png"
+                alt="Facebook Page Report Logo"
+                referrerPolicy="no-referrer"
+                className="w-12 h-12 rounded-xl object-cover shrink-0"
+              />
               <span className="text-lg font-bold tracking-tight whitespace-nowrap">
                 PagePulse
               </span>
