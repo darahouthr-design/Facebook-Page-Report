@@ -19,7 +19,7 @@ const backgroundSyncTimer = setInterval(async () => {
       const pageSecret = session.pages.get(fbPageId);
       if (!pageSecret) continue;
       try {
-        const metrics = await fetchDailyPageMetrics(
+        const { metrics } = await fetchDailyPageMetrics(
           fbPageId,
           pageSecret.pageAccessToken,
           [yesterday, today],

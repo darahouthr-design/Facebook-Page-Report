@@ -12,6 +12,10 @@ export const SCHEMA_LIMITS = {
   FB_PAGE_ID_MAX: 64,
   LAST_SYNCED_MAX: 40,
   NOTE_MAX: 300,
+  ACTOR_ID_MAX: 64,
+  ACTOR_NAME_MAX: 120,
+  EXTERNAL_ID_MAX: 128,
+  PERMALINK_MAX: 300,
   TARGET_MIN: 0,
   TARGET_MAX: 100000,
   COUNT_MIN: 0,
@@ -19,6 +23,7 @@ export const SCHEMA_LIMITS = {
 } as const;
 
 export type SyncSource = 'manual' | 'facebook';
+export type InteractionType = 'comment' | 'chat';
 
 export interface FacebookPage {
   id: string;
@@ -68,6 +73,24 @@ export interface DailyReportInput {
   commentCount: number;
   note: string;
   syncSource?: SyncSource;
+}
+
+export interface PageInteraction {
+  id: string;
+  ownerId: string;
+  pageId: string;
+  fbPageId: string;
+  pageName: string;
+  interactionType: InteractionType;
+  externalId: string;
+  actorId: string;
+  actorName: string;
+  message: string;
+  date: string;
+  occurredAt: string;
+  permalinkUrl: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
 }
 
 export function clampInt(value: number, min: number, max: number): number {

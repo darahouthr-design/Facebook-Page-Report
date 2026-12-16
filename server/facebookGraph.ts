@@ -24,9 +24,32 @@ interface GraphConversationsResponse extends GraphErrorPayload {
   data?: Array<{
     id?: string;
     updated_time?: string;
+    snippet?: string;
+    participants?: {
+      data?: Array<{
+        id?: string;
+        name?: string;
+      }>;
+    };
   }>;
   paging?: {
     next?: string;
+  };
+}
+
+interface GraphCommentNode {
+  id?: string;
+  created_time?: string;
+  message?: string;
+  from?: {
+    id?: string;
+    name?: string;
+  };
+  comments?: {
+    data?: GraphCommentNode[];
+    paging?: {
+      next?: string;
+    };
   };
 }
 
@@ -34,11 +57,9 @@ interface GraphFeedResponse extends GraphErrorPayload {
   data?: Array<{
     id?: string;
     created_time?: string;
+    permalink_url?: string;
     comments?: {
-      data?: Array<{
-        id?: string;
-        created_time?: string;
-      }>;
+      data?: GraphCommentNode[];
       paging?: {
         next?: string;
       };
@@ -125,6 +146,29 @@ function isTrustedGraphNextUrl(urlStr: string): boolean {
   }
 }
 
+function sanitizeSafeExternalId(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  return cleaned || `item_${Date.now()}`;
+}
+
+function sanitizeActorId(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+}
+
+function sanitizePermalink(raw: string | undefined): string {
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'https:' && u.hostname.endsWith('facebook.com')) {
+      return raw.slice(0, 300);
+    }
+  } catch {
+    // Ignore invalid permalink
+  }
+  return '';
+}
+
 export interface DailyPageMetricResult {
   fbPageId: string;
   date: string;
@@ -134,12 +178,27 @@ export interface DailyPageMetricResult {
   commentSynced: boolean;
 }
 
+export interface SyncedInteractionItem {
+  fbPageId: string;
+  interactionType: 'comment' | 'chat';
+  externalId: string;
+  actorId: string;
+  actorName: string;
+  message: string;
+  date: string;
+  occurredAt: string;
+  permalinkUrl: string;
+}
+
 export async function fetchDailyPageMetrics(
   fbPageId: string,
   pageAccessToken: string,
   targetDates: string[],
   tzOffsetMinutes: number,
-): Promise<DailyPageMetricResult[]> {
+): Promise<{
+  metrics: DailyPageMetricResult[];
+  interactions: SyncedInteractionItem[];
+}> {
   if (!NUMERIC_ID_REGEX.test(fbPageId)) {
     throw new Error('Invalid Facebook Page ID');
   }
@@ -155,6 +214,9 @@ export async function fetchDailyPageMetrics(
     commentCounts.set(d, 0);
   }
 
+  const interactions: SyncedInteractionItem[] = [];
+  const seenExternalIds = new Set<string>();
+
   let chatSynced = false;
   let commentSynced = false;
   let chatErrorMsg: string | null = null;
@@ -163,13 +225,13 @@ export async function fetchDailyPageMetrics(
   // 1. Fetch active conversations (Chats) per day (optional if pages_messaging is unavailable)
   try {
     let convUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/conversations?${new URLSearchParams({
-      fields: 'id,updated_time',
+      fields: 'id,updated_time,participants{id,name},snippet',
       limit: '100',
       access_token: pageAccessToken,
     }).toString()}`;
 
     let convPages = 0;
-    while (convUrl && convPages < 5) {
+    while (convUrl && convPages < 8) {
       const resp = await fetch(convUrl);
       const body = (await resp.json()) as GraphConversationsResponse;
       if (!resp.ok || body.error) {
@@ -183,6 +245,23 @@ export async function fetchDailyPageMetrics(
         if (!dateKey) continue;
         if (dateSet.has(dateKey)) {
           chatCounts.set(dateKey, (chatCounts.get(dateKey) ?? 0) + 1);
+          const participants = conv.participants?.data ?? [];
+          const visitor = participants.find((p) => p.id && p.id !== fbPageId) ?? participants[0];
+          const externalId = sanitizeSafeExternalId(`chat_${conv.id || `${dateKey}_${convPages}`}`);
+          if (!seenExternalIds.has(externalId)) {
+            seenExternalIds.add(externalId);
+            interactions.push({
+              fbPageId,
+              interactionType: 'chat',
+              externalId,
+              actorId: sanitizeActorId(visitor?.id),
+              actorName: (visitor?.name || '').trim().slice(0, 120) || 'អតិថិជន Messenger',
+              message: (conv.snippet || '').trim().slice(0, 300),
+              date: dateKey,
+              occurredAt: conv.updated_time.slice(0, 40),
+              permalinkUrl: '',
+            });
+          }
         } else if (earliestDate && dateKey < earliestDate) {
           hitOlderThanRange = true;
         }
@@ -200,16 +279,49 @@ export async function fetchDailyPageMetrics(
     chatErrorMsg = err instanceof Error ? err.message : 'Conversations permission unavailable';
   }
 
-  // 2. Fetch comments across recent Page posts
+  // 2. Fetch comments, nested replies, and commenter names across recent Page posts
   try {
     let feedUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/feed?${new URLSearchParams({
-      fields: 'id,created_time,comments.limit(100){id,created_time}',
+      fields:
+        'id,created_time,permalink_url,comments.limit(100){id,created_time,from{id,name},message,comments.limit(50){id,created_time,from{id,name},message}}',
       limit: '25',
       access_token: pageAccessToken,
     }).toString()}`;
 
+    const recordComment = (comment: GraphCommentNode, postPermalink: string) => {
+      if (comment.created_time) {
+        const isPageSelf = Boolean(comment.from?.id && comment.from.id === fbPageId);
+        const dateKey = toLocalDateKey(comment.created_time, tzOffsetMinutes);
+        if (!isPageSelf && dateKey && dateSet.has(dateKey)) {
+          commentCounts.set(dateKey, (commentCounts.get(dateKey) ?? 0) + 1);
+          const externalId = sanitizeSafeExternalId(
+            `cmt_${comment.id || `${dateKey}_${interactions.length}`}`,
+          );
+          if (!seenExternalIds.has(externalId)) {
+            seenExternalIds.add(externalId);
+            interactions.push({
+              fbPageId,
+              interactionType: 'comment',
+              externalId,
+              actorId: sanitizeActorId(comment.from?.id),
+              actorName:
+                (comment.from?.name || '').trim().slice(0, 120) || 'អ្នកប្រើប្រាស់ Facebook',
+              message: (comment.message || '').trim().slice(0, 300),
+              date: dateKey,
+              occurredAt: comment.created_time.slice(0, 40),
+              permalinkUrl: postPermalink,
+            });
+          }
+        }
+      }
+
+      for (const reply of comment.comments?.data ?? []) {
+        recordComment(reply, postPermalink);
+      }
+    };
+
     let feedPages = 0;
-    while (feedUrl && feedPages < 4) {
+    while (feedUrl && feedPages < 8) {
       const resp = await fetch(feedUrl);
       const body = (await resp.json()) as GraphFeedResponse;
       if (!resp.ok || body.error) {
@@ -217,30 +329,23 @@ export async function fetchDailyPageMetrics(
       }
 
       for (const post of body.data ?? []) {
+        const postPermalink = sanitizePermalink(post.permalink_url);
         const firstPageComments = post.comments?.data ?? [];
         for (const comment of firstPageComments) {
-          if (!comment.created_time) continue;
-          const dateKey = toLocalDateKey(comment.created_time, tzOffsetMinutes);
-          if (dateKey && dateSet.has(dateKey)) {
-            commentCounts.set(dateKey, (commentCounts.get(dateKey) ?? 0) + 1);
-          }
+          recordComment(comment, postPermalink);
         }
 
         let nextCommentUrl = post.comments?.paging?.next;
         let commentPages = 0;
-        while (nextCommentUrl && isTrustedGraphNextUrl(nextCommentUrl) && commentPages < 3) {
+        while (nextCommentUrl && isTrustedGraphNextUrl(nextCommentUrl) && commentPages < 4) {
           const cResp = await fetch(nextCommentUrl);
           if (!cResp.ok) break;
           const cBody = (await cResp.json()) as {
-            data?: Array<{ created_time?: string }>;
+            data?: GraphCommentNode[];
             paging?: { next?: string };
           };
           for (const comment of cBody.data ?? []) {
-            if (!comment.created_time) continue;
-            const dateKey = toLocalDateKey(comment.created_time, tzOffsetMinutes);
-            if (dateKey && dateSet.has(dateKey)) {
-              commentCounts.set(dateKey, (commentCounts.get(dateKey) ?? 0) + 1);
-            }
+            recordComment(comment, postPermalink);
           }
           nextCommentUrl = cBody.paging?.next;
           commentPages += 1;
@@ -265,12 +370,17 @@ export async function fetchDailyPageMetrics(
     );
   }
 
-  return sortedDates.map((date) => ({
-    fbPageId,
-    date,
-    chatCount: chatCounts.get(date) ?? 0,
-    commentCount: commentCounts.get(date) ?? 0,
-    chatSynced,
-    commentSynced,
-  }));
+  interactions.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+
+  return {
+    metrics: sortedDates.map((date) => ({
+      fbPageId,
+      date,
+      chatCount: chatCounts.get(date) ?? 0,
+      commentCount: commentCounts.get(date) ?? 0,
+      chatSynced,
+      commentSynced,
+    })),
+    interactions: interactions.slice(0, 400),
+  };
 }

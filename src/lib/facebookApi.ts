@@ -21,8 +21,21 @@ export interface SyncedPageMetric {
   commentSynced?: boolean;
 }
 
+export interface SyncedPageInteraction {
+  fbPageId: string;
+  interactionType: 'comment' | 'chat';
+  externalId: string;
+  actorId: string;
+  actorName: string;
+  message: string;
+  date: string;
+  occurredAt: string;
+  permalinkUrl: string;
+}
+
 export interface SyncResponse {
   results: SyncedPageMetric[];
+  interactions: SyncedPageInteraction[];
   errors: Array<{ fbPageId: string; message: string }>;
   syncedAt: string;
 }

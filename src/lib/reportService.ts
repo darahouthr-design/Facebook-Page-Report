@@ -24,12 +24,14 @@ import {
   type DailyReportInput,
   type FacebookPage,
   type FacebookPageInput,
+  type PageInteraction,
   type SyncSource,
 } from '../types/report';
-import type { SyncedPageMetric } from './facebookApi';
+import type { SyncedPageInteraction, SyncedPageMetric } from './facebookApi';
 
 const PAGES_COLLECTION = 'pages';
 const REPORTS_COLLECTION = 'dailyReports';
+const INTERACTIONS_COLLECTION = 'pageInteractions';
 
 export function subscribePages(
   uid: string,
@@ -117,6 +119,58 @@ export function subscribeDailyReports(
     (error) => {
       try {
         handleFirestoreError(error, OperationType.LIST, REPORTS_COLLECTION);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+}
+
+export function subscribePageInteractions(
+  uid: string,
+  onData: (interactions: PageInteraction[]) => void,
+  onError: (err: Error) => void,
+): Unsubscribe {
+  const q = query(
+    collection(db, INTERACTIONS_COLLECTION),
+    where('ownerId', '==', uid),
+    limit(1000),
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: PageInteraction[] = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data();
+        const interactionType = d.interactionType === 'chat' ? 'chat' : 'comment';
+        return {
+          id: docSnap.id,
+          ownerId: String(d.ownerId ?? ''),
+          pageId: String(d.pageId ?? ''),
+          fbPageId: String(d.fbPageId ?? ''),
+          pageName: String(d.pageName ?? ''),
+          interactionType,
+          externalId: String(d.externalId ?? ''),
+          actorId: String(d.actorId ?? ''),
+          actorName: String(d.actorName ?? ''),
+          message: String(d.message ?? ''),
+          date: String(d.date ?? ''),
+          occurredAt: String(d.occurredAt ?? ''),
+          permalinkUrl: String(d.permalinkUrl ?? ''),
+          createdAt: d.createdAt ?? null,
+          updatedAt: d.updatedAt ?? null,
+        };
+      });
+      items.sort((a, b) => {
+        const timeCmp = (b.occurredAt || b.date).localeCompare(a.occurredAt || a.date);
+        if (timeCmp !== 0) return timeCmp;
+        return a.actorName.localeCompare(b.actorName, 'km');
+      });
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, INTERACTIONS_COLLECTION);
       } catch (wrapped) {
         onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
       }
@@ -249,23 +303,30 @@ export async function togglePageAutoSync(pageId: string, autoSyncEnabled: boolea
 export async function deletePageAndReports(uid: string, pageId: string): Promise<void> {
   const pageRef = doc(db, PAGES_COLLECTION, pageId);
   try {
-    const q = query(
-      collection(db, REPORTS_COLLECTION),
-      where('ownerId', '==', uid),
-      where('pageId', '==', pageId),
-      limit(300),
-    );
-    const snap = await getDocs(q);
-    if (!snap.empty) {
-      const batch = writeBatch(db);
-      snap.docs.forEach((docSnap) => {
-        batch.delete(docSnap.ref);
-      });
-      batch.delete(pageRef);
-      await batch.commit();
-    } else {
-      await deleteDoc(pageRef);
-    }
+    const [reportsSnap, interactionsSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, REPORTS_COLLECTION),
+          where('ownerId', '==', uid),
+          where('pageId', '==', pageId),
+          limit(200),
+        ),
+      ),
+      getDocs(
+        query(
+          collection(db, INTERACTIONS_COLLECTION),
+          where('ownerId', '==', uid),
+          where('pageId', '==', pageId),
+          limit(250),
+        ),
+      ),
+    ]);
+
+    const batch = writeBatch(db);
+    reportsSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+    interactionsSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+    batch.delete(pageRef);
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `${PAGES_COLLECTION}/${pageId}`);
   }
@@ -343,6 +404,7 @@ export async function applySyncedMetricsToFirestore(
   }
 
   const touchedPageIds = new Set<string>();
+  const verifiedPageExists = new Map<string, boolean>();
   let updatedCount = 0;
 
   for (const metric of metrics) {
@@ -351,29 +413,43 @@ export async function applySyncedMetricsToFirestore(
     if (!SCHEMA_LIMITS.DATE_PATTERN.test(metric.date)) continue;
 
     const reportId = buildReportId(page.id, metric.date);
-    const existing = existingById.get(reportId);
-    const rawChat =
-      metric.chatSynced === false && existing ? existing.chatCount : metric.chatCount;
-    const rawComment =
-      metric.commentSynced === false && existing ? existing.commentCount : metric.commentCount;
-
-    const chatCount = clampInt(rawChat, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
-    const commentCount = clampInt(rawComment, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
-
-    touchedPageIds.add(page.id);
-
-    // Skip no-op report writes when counts already match
-    if (
-      existing &&
-      existing.chatCount === chatCount &&
-      existing.commentCount === commentCount &&
-      existing.syncSource === 'facebook'
-    ) {
-      continue;
-    }
-
     const reportRef = doc(db, REPORTS_COLLECTION, reportId);
+    let existing: Pick<DailyReport, 'chatCount' | 'commentCount' | 'syncSource'> | undefined =
+      existingById.get(reportId);
+
     try {
+      if (!existing) {
+        const snap = await getDoc(reportRef);
+        if (snap.exists()) {
+          const d = snap.data();
+          existing = {
+            chatCount: Number(d.chatCount ?? 0),
+            commentCount: Number(d.commentCount ?? 0),
+            syncSource: d.syncSource === 'facebook' ? 'facebook' : 'manual',
+          };
+        }
+      }
+
+      const rawChat =
+        metric.chatSynced === false && existing ? existing.chatCount : metric.chatCount;
+      const rawComment =
+        metric.commentSynced === false && existing ? existing.commentCount : metric.commentCount;
+
+      const chatCount = clampInt(rawChat, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
+      const commentCount = clampInt(rawComment, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
+
+      touchedPageIds.add(page.id);
+
+      // Skip no-op report writes when counts already match
+      if (
+        existing &&
+        existing.chatCount === chatCount &&
+        existing.commentCount === commentCount &&
+        existing.syncSource === 'facebook'
+      ) {
+        continue;
+      }
+
       if (existing) {
         await updateDoc(reportRef, {
           chatCount,
@@ -382,6 +458,17 @@ export async function applySyncedMetricsToFirestore(
           updatedAt: serverTimestamp(),
         });
       } else {
+        let parentExists = verifiedPageExists.get(page.id);
+        if (parentExists === undefined) {
+          const pageSnap = await getDoc(doc(db, PAGES_COLLECTION, page.id));
+          parentExists = pageSnap.exists() && pageSnap.data()?.ownerId === uid;
+          verifiedPageExists.set(page.id, parentExists);
+        }
+        if (!parentExists) {
+          touchedPageIds.delete(page.id);
+          continue;
+        }
+
         await setDoc(reportRef, {
           ownerId: uid,
           pageId: page.id,
@@ -415,6 +502,220 @@ export async function applySyncedMetricsToFirestore(
   }
 
   return updatedCount;
+}
+
+export function buildInteractionId(pageId: string, externalId: string): string {
+  const combined = `${pageId}_${externalId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return combined.slice(0, 128);
+}
+
+export async function applySyncedInteractionsToFirestore(
+  uid: string,
+  pages: FacebookPage[],
+  existingInteractions: PageInteraction[],
+  interactions: SyncedPageInteraction[],
+): Promise<number> {
+  if (!interactions || interactions.length === 0) return 0;
+
+  const pageByFbId = new Map<string, FacebookPage>();
+  for (const p of pages) {
+    if (p.fbPageId) {
+      pageByFbId.set(p.fbPageId, p);
+    }
+  }
+
+  const existingById = new Map<
+    string,
+    Pick<PageInteraction, 'actorId' | 'actorName' | 'message' | 'occurredAt' | 'permalinkUrl' | 'pageName'>
+  >();
+  for (const item of existingInteractions) {
+    existingById.set(item.id, item);
+  }
+
+  interface PreparedInteraction {
+    interactionId: string;
+    page: FacebookPage;
+    fbPageId: string;
+    pageName: string;
+    interactionType: 'comment' | 'chat';
+    externalId: string;
+    actorId: string;
+    actorName: string;
+    message: string;
+    date: string;
+    occurredAt: string;
+    permalinkUrl: string;
+    existing?: Pick<PageInteraction, 'actorId' | 'actorName' | 'message' | 'occurredAt' | 'permalinkUrl' | 'pageName'>;
+  }
+
+  const candidates: PreparedInteraction[] = [];
+  const seenIds = new Set<string>();
+
+  for (const item of interactions) {
+    const page = pageByFbId.get(item.fbPageId);
+    if (!page) continue;
+    if (!SCHEMA_LIMITS.DATE_PATTERN.test(item.date)) continue;
+
+    const externalId = item.externalId
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, SCHEMA_LIMITS.EXTERNAL_ID_MAX);
+    if (!externalId || !SCHEMA_LIMITS.ID_PATTERN.test(externalId)) continue;
+
+    const interactionId = buildInteractionId(page.id, externalId);
+    if (!SCHEMA_LIMITS.ID_PATTERN.test(interactionId) || seenIds.has(interactionId)) continue;
+    seenIds.add(interactionId);
+
+    const pageName = sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
+    const actorName =
+      sanitizeText(item.actorName, SCHEMA_LIMITS.ACTOR_NAME_MAX) || 'អ្នកប្រើប្រាស់ Facebook';
+    const actorId = (item.actorId || '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX);
+    const message = sanitizeText(item.message || '', SCHEMA_LIMITS.NOTE_MAX);
+    const occurredAt = sanitizeText(item.occurredAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX);
+    const permalinkUrl = sanitizeText(item.permalinkUrl || '', SCHEMA_LIMITS.PERMALINK_MAX);
+    const fbPageId = sanitizeText(page.fbPageId, SCHEMA_LIMITS.FB_PAGE_ID_MAX);
+    const interactionType = item.interactionType === 'chat' ? 'chat' : 'comment';
+
+    const existing = existingById.get(interactionId);
+    if (
+      existing &&
+      existing.actorName === actorName &&
+      existing.actorId === actorId &&
+      existing.message === message &&
+      existing.occurredAt === occurredAt &&
+      existing.permalinkUrl === permalinkUrl &&
+      existing.pageName === pageName
+    ) {
+      continue;
+    }
+
+    candidates.push({
+      interactionId,
+      page,
+      fbPageId,
+      pageName,
+      interactionType,
+      externalId,
+      actorId,
+      actorName,
+      message,
+      date: item.date,
+      occurredAt,
+      permalinkUrl,
+      existing,
+    });
+  }
+
+  if (candidates.length === 0) return 0;
+
+  // Verify parent Page documents once per unique page.id
+  const verifiedPageExists = new Map<string, boolean>();
+  const uniquePageIds = Array.from(new Set(candidates.map((c) => c.page.id)));
+  try {
+    await Promise.all(
+      uniquePageIds.map(async (pageId) => {
+        const pageSnap = await getDoc(doc(db, PAGES_COLLECTION, pageId));
+        verifiedPageExists.set(pageId, pageSnap.exists() && pageSnap.data()?.ownerId === uid);
+      }),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, PAGES_COLLECTION);
+  }
+
+  const validCandidates = candidates.filter((c) => verifiedPageExists.get(c.page.id) === true);
+  if (validCandidates.length === 0) return 0;
+
+  // For candidates missing from in-memory cache, verify existence in Firestore so we never call set on existing docs
+  const missingCacheCandidates = validCandidates.filter((c) => !c.existing);
+  const GET_CHUNK = 20;
+  for (let i = 0; i < missingCacheCandidates.length; i += GET_CHUNK) {
+    const chunk = missingCacheCandidates.slice(i, i + GET_CHUNK);
+    try {
+      await Promise.all(
+        chunk.map(async (c) => {
+          const snap = await getDoc(doc(db, INTERACTIONS_COLLECTION, c.interactionId));
+          if (snap.exists()) {
+            const d = snap.data();
+            c.existing = {
+              actorId: String(d.actorId ?? ''),
+              actorName: String(d.actorName ?? ''),
+              message: String(d.message ?? ''),
+              occurredAt: String(d.occurredAt ?? ''),
+              permalinkUrl: String(d.permalinkUrl ?? ''),
+              pageName: String(d.pageName ?? ''),
+            };
+          }
+        }),
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, INTERACTIONS_COLLECTION);
+    }
+  }
+
+  const toWrite = validCandidates.filter((c) => {
+    if (!c.existing) return true;
+    return !(
+      c.existing.actorName === c.actorName &&
+      c.existing.actorId === c.actorId &&
+      c.existing.message === c.message &&
+      c.existing.occurredAt === c.occurredAt &&
+      c.existing.permalinkUrl === c.permalinkUrl &&
+      c.existing.pageName === c.pageName
+    );
+  });
+
+  if (toWrite.length === 0) return 0;
+
+  const WRITE_CHUNK = 100;
+  let savedCount = 0;
+  for (let i = 0; i < toWrite.length; i += WRITE_CHUNK) {
+    const chunk = toWrite.slice(i, i + WRITE_CHUNK);
+    const batch = writeBatch(db);
+    for (const c of chunk) {
+      const docRef = doc(db, INTERACTIONS_COLLECTION, c.interactionId);
+      if (c.existing) {
+        batch.update(docRef, {
+          actorId: c.actorId,
+          actorName: c.actorName,
+          message: c.message,
+          occurredAt: c.occurredAt,
+          permalinkUrl: c.permalinkUrl,
+          pageName: c.pageName,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(docRef, {
+          ownerId: uid,
+          pageId: c.page.id,
+          fbPageId: c.fbPageId,
+          pageName: c.pageName,
+          interactionType: c.interactionType,
+          externalId: c.externalId,
+          actorId: c.actorId,
+          actorName: c.actorName,
+          message: c.message,
+          date: c.date,
+          occurredAt: c.occurredAt,
+          permalinkUrl: c.permalinkUrl,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    try {
+      await batch.commit();
+      savedCount += chunk.length;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${INTERACTIONS_COLLECTION}/${chunk[0]?.interactionId ?? ''}`,
+      );
+    }
+  }
+
+  return savedCount;
 }
 
 export async function deleteDailyReport(reportId: string): Promise<void> {

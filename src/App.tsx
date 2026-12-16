@@ -6,11 +6,13 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Users,
   X,
 } from 'lucide-react';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import { DailyReportsView } from './components/DailyReportsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { InteractionsView } from './components/InteractionsView';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
 import { PageFormModal } from './components/PageFormModal';
@@ -31,12 +33,14 @@ import {
   type ManagedFacebookPage,
 } from './lib/facebookApi';
 import {
+  applySyncedInteractionsToFirestore,
   applySyncedMetricsToFirestore,
   createPage,
   deleteDailyReport,
   deletePageAndReports,
   seedSampleData,
   subscribeDailyReports,
+  subscribePageInteractions,
   subscribePages,
   togglePageActive,
   togglePageAutoSync,
@@ -48,13 +52,17 @@ import type {
   DailyReportInput,
   FacebookPage,
   FacebookPageInput,
+  PageInteraction,
 } from './types/report';
 
-type ActiveTab = 'overview' | 'reports' | 'pages';
+type ActiveTab = 'overview' | 'reports' | 'interactions' | 'pages';
+
+const AUTO_SYNC_TTL_MS = 15 * 60 * 1000;
 
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'ទិដ្ឋភាពទូទៅ', icon: LayoutDashboard },
   { id: 'reports', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: FileSpreadsheet },
+  { id: 'interactions', label: 'ឈ្មោះអ្នក Comment / Chat', icon: Users },
   { id: 'pages', label: 'គ្រប់គ្រង Page', icon: FolderKanban },
 ];
 
@@ -67,8 +75,10 @@ function WorkspaceShell() {
 
   const [pages, setPages] = useState<FacebookPage[]>([]);
   const [reports, setReports] = useState<DailyReport[]>([]);
+  const [interactions, setInteractions] = useState<PageInteraction[]>([]);
   const [pagesLoaded, setPagesLoaded] = useState(false);
   const [reportsLoaded, setReportsLoaded] = useState(false);
+  const [interactionsLoaded, setInteractionsLoaded] = useState(false);
   const [firestoreError, setFirestoreError] = useState<Error | null>(null);
   const [seeding, setSeeding] = useState(false);
 
@@ -78,7 +88,25 @@ function WorkspaceShell() {
   const [managedFacebookPages, setManagedFacebookPages] = useState<ManagedFacebookPage[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
-  const lastAutoSyncKeyRef = useRef<string>('');
+  const autoSyncedKeysRef = useRef<Set<string>>(new Set());
+  const maxSyncedWindowRef = useRef<Map<string, { days: number; syncedAtMs: number }>>(new Map());
+  const importingFbIdsRef = useRef<Set<string>>(new Set());
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pagesRef = useRef<FacebookPage[]>(pages);
+  const reportsRef = useRef<DailyReport[]>(reports);
+  const interactionsRef = useRef<PageInteraction[]>(interactions);
+
+  useEffect(() => {
+    pagesRef.current = pages;
+  }, [pages]);
+
+  useEffect(() => {
+    reportsRef.current = reports;
+  }, [reports]);
+
+  useEffect(() => {
+    interactionsRef.current = interactions;
+  }, [interactions]);
 
   // Modal states
   const [reportModalState, setReportModalState] = useState<{
@@ -107,8 +135,11 @@ function WorkspaceShell() {
     if (!authReady || !uid) {
       setPages([]);
       setReports([]);
+      setInteractions([]);
       setPagesLoaded(false);
       setReportsLoaded(false);
+      setInteractionsLoaded(false);
+      maxSyncedWindowRef.current.clear();
       return;
     }
 
@@ -130,9 +161,19 @@ function WorkspaceShell() {
       (err) => setFirestoreError(err),
     );
 
+    const unsubInteractions = subscribePageInteractions(
+      uid,
+      (nextInteractions) => {
+        setInteractions(nextInteractions);
+        setInteractionsLoaded(true);
+      },
+      (err) => setFirestoreError(err),
+    );
+
     return () => {
       unsubPages();
       unsubReports();
+      unsubInteractions();
     };
   }, [authReady, uid]);
 
@@ -168,74 +209,181 @@ function WorkspaceShell() {
       const fbIds = targetPages.map((p) => p.fbPageId).filter(Boolean);
       if (fbIds.length === 0) return;
 
-      const end = getTodayDateString();
-      const start = getDateDaysAgo(Math.max(0, days - 1));
-      const dates = enumerateDatesBetween(start, end);
+      const task = syncQueueRef.current
+        .catch(() => undefined)
+        .then(async () => {
+          const end = getTodayDateString();
+          const start = getDateDaysAgo(Math.max(0, days - 1));
+          const dates = enumerateDatesBetween(start, end);
 
-      setSyncing(true);
-      if (!isAuto) setSyncMessage(null);
-      try {
-        const resp = await syncFacebookPages(fbIds, dates, true);
-        const updatedCount = await applySyncedMetricsToFirestore(
-          uid,
-          targetPages,
-          reports,
-          resp.results,
-          resp.syncedAt,
-        );
-        if (!isAuto || updatedCount > 0) {
-          const chatUnavailable =
-            resp.results.length > 0 && resp.results.some((r) => r.chatSynced === false);
-          if (resp.results.length === 0 && resp.errors.length > 0) {
-            setSyncMessage(resp.errors[0].message);
-          } else if (chatUnavailable) {
-            setSyncMessage(
-              `បានទាញទិន្នន័យ Comment ពី Facebook ជោគជ័យ (${resp.results.length} កំណត់ត្រា · ធ្វើបច្ចុប្បន្នភាព ${updatedCount} ថ្មី)។ ចំណាំ៖ ទិន្នន័យ Chat ត្រូវការសិទ្ធិ pages_messaging ពី Meta ដូច្នេះអ្នកអាចបញ្ចូលចំនួន Chat ដោយដៃបាន។`,
+          setSyncing(true);
+          if (!isAuto) setSyncMessage(null);
+          try {
+            const resp = await syncFacebookPages(fbIds, dates, true);
+            const updatedCount = await applySyncedMetricsToFirestore(
+              uid,
+              targetPages,
+              reportsRef.current,
+              resp.results,
+              resp.syncedAt,
             );
-          } else {
-            setSyncMessage(
-              `បានទាញទិន្នន័យពី Facebook ជោគជ័យ (${resp.results.length} កំណត់ត្រា · ធ្វើបច្ចុប្បន្នភាព ${updatedCount} ថ្មី)`,
+            const savedInteractions = await applySyncedInteractionsToFirestore(
+              uid,
+              targetPages,
+              interactionsRef.current,
+              resp.interactions ?? [],
             );
+            const nowMs = Date.now();
+            for (const p of targetPages) {
+              const prev = maxSyncedWindowRef.current.get(p.id);
+              const nextDays =
+                prev && nowMs - prev.syncedAtMs < AUTO_SYNC_TTL_MS
+                  ? Math.max(prev.days, days)
+                  : days;
+              maxSyncedWindowRef.current.set(p.id, { days: nextDays, syncedAtMs: nowMs });
+            }
+            if (!isAuto || updatedCount > 0 || savedInteractions > 0) {
+              const chatUnavailable =
+                resp.results.length > 0 && resp.results.some((r) => r.chatSynced === false);
+              if (resp.results.length === 0 && resp.errors.length > 0) {
+                setSyncMessage(resp.errors[0].message);
+              } else if (chatUnavailable) {
+                setSyncMessage(
+                  `បានទាញទិន្នន័យ Comment ពី Facebook ជោគជ័យ (${resp.results.length} ថ្ងៃ · របាយការណ៍ថ្មី ${updatedCount} · ឈ្មោះអ្នកប្រើប្រាស់ថ្មី ${savedInteractions})។ ចំណាំ៖ ទិន្នន័យ Chat ត្រូវការសិទ្ធិ pages_messaging ពី Meta ដូច្នេះអ្នកអាចបញ្ចូលចំនួន Chat ដោយដៃបាន។`,
+                );
+              } else {
+                setSyncMessage(
+                  `បានទាញទិន្នន័យពី Facebook ជោគជ័យ (${resp.results.length} ថ្ងៃ · របាយការណ៍ថ្មី ${updatedCount} · ឈ្មោះអ្នកប្រើប្រាស់ថ្មី ${savedInteractions})`,
+                );
+              }
+            }
+          } catch (err) {
+            if (!isAuto) {
+              setSyncMessage(
+                err instanceof Error ? err.message : 'មិនអាចទាញទិន្នន័យពី Facebook បានទេ។',
+              );
+            } else {
+              console.error('Auto-sync failed:', err);
+            }
+          } finally {
+            setSyncing(false);
           }
-        }
-      } catch (err) {
-        if (!isAuto) {
-          setSyncMessage(
-            err instanceof Error ? err.message : 'មិនអាចទាញទិន្នន័យពី Facebook បានទេ។',
-          );
-        }
-      } finally {
-        setSyncing(false);
-      }
+        });
+
+      syncQueueRef.current = task;
+      await task;
     },
-    [uid, reports],
+    [uid],
   );
 
-  // Automatic daily sync on mount and every 6 hours while open
-  useEffect(() => {
-    if (!uid || !fbStatus?.connected || !pagesLoaded || !reportsLoaded) return;
-    const today = getTodayDateString();
-    const autoPages = pages.filter((p) => p.isActive && p.fbPageId && p.autoSyncEnabled);
-    if (autoPages.length === 0) return;
+  const ensureRangeSynced = useCallback(
+    (days: number, pageId?: string) => {
+      if (!uid || !fbStatus?.connected || !pagesLoaded || !reportsLoaded || !interactionsLoaded) {
+        return;
+      }
 
-    const needsSync = autoPages.some((p) => !p.lastSyncedAt || !p.lastSyncedAt.startsWith(today));
-    const syncKey = `${today}_${autoPages.map((p) => p.id).join(',')}`;
-    if (needsSync && lastAutoSyncKeyRef.current !== syncKey) {
-      lastAutoSyncKeyRef.current = syncKey;
-      void runSyncForPages(autoPages, 2, true);
+      const nowMs = Date.now();
+      const candidates = pageId
+        ? pagesRef.current.filter((p) => p.id === pageId && p.isActive && Boolean(p.fbPageId))
+        : pagesRef.current.filter(
+            (p) => p.isActive && Boolean(p.fbPageId) && p.autoSyncEnabled,
+          );
+
+      const stalePages = candidates.filter((p) => {
+        if (importingFbIdsRef.current.has(p.fbPageId)) return false;
+        const mem = maxSyncedWindowRef.current.get(p.id);
+        if (mem && nowMs - mem.syncedAtMs < AUTO_SYNC_TTL_MS && mem.days >= days) {
+          return false;
+        }
+        const hasInteractions = interactionsRef.current.some((i) => i.pageId === p.id);
+        const lastSyncMs = p.lastSyncedAt ? Date.parse(p.lastSyncedAt) : NaN;
+        const syncedRecently = !Number.isNaN(lastSyncMs) && nowMs - lastSyncMs < AUTO_SYNC_TTL_MS;
+        if (days <= 2 && syncedRecently && hasInteractions) {
+          maxSyncedWindowRef.current.set(p.id, { days: 2, syncedAtMs: lastSyncMs });
+          return false;
+        }
+        return true;
+      });
+
+      if (stalePages.length === 0) return;
+
+      for (const p of stalePages) {
+        maxSyncedWindowRef.current.set(p.id, { days, syncedAtMs: nowMs });
+      }
+      void runSyncForPages(stalePages, days, true);
+    },
+    [uid, fbStatus?.connected, pagesLoaded, reportsLoaded, interactionsLoaded, runSyncForPages],
+  );
+
+  // Automatic daily sync on mount, tab focus, and every 15 minutes while open
+  useEffect(() => {
+    if (!uid || !fbStatus?.connected || !pagesLoaded || !reportsLoaded || !interactionsLoaded) {
+      return;
     }
 
-    const timer = window.setInterval(() => {
-      const currentDay = getTodayDateString();
-      const activeAuto = pages.filter((p) => p.isActive && p.fbPageId && p.autoSyncEnabled);
-      if (activeAuto.length > 0) {
-        lastAutoSyncKeyRef.current = `${currentDay}_${activeAuto.map((p) => p.id).join(',')}`;
-        void runSyncForPages(activeAuto, 2, true);
-      }
-    }, 6 * 60 * 60 * 1000);
+    const runFreshAutoSync = (forceIntervalCheck: boolean) => {
+      const today = getTodayDateString();
+      const nowMs = Date.now();
 
-    return () => window.clearInterval(timer);
-  }, [uid, fbStatus?.connected, pagesLoaded, reportsLoaded, pages, runSyncForPages]);
+      const missingInteractionsPages: FacebookPage[] = [];
+      const dailyRefreshPages: FacebookPage[] = [];
+
+      for (const p of pagesRef.current) {
+        if (!p.isActive || !p.fbPageId || !p.autoSyncEnabled) continue;
+        if (importingFbIdsRef.current.has(p.fbPageId)) continue;
+
+        const hasInteractions = interactionsRef.current.some((i) => i.pageId === p.id);
+        const lastSyncMs = p.lastSyncedAt ? Date.parse(p.lastSyncedAt) : NaN;
+        const isStale = Number.isNaN(lastSyncMs) || nowMs - lastSyncMs >= AUTO_SYNC_TTL_MS;
+        const key = `${today}_${p.id}`;
+
+        if (!hasInteractions && !autoSyncedKeysRef.current.has(`init_${p.id}`)) {
+          autoSyncedKeysRef.current.add(`init_${p.id}`);
+          autoSyncedKeysRef.current.add(key);
+          missingInteractionsPages.push(p);
+        } else if (forceIntervalCheck ? isStale : !autoSyncedKeysRef.current.has(key) && isStale) {
+          autoSyncedKeysRef.current.add(key);
+          dailyRefreshPages.push(p);
+        }
+      }
+
+      if (missingInteractionsPages.length > 0) {
+        for (const p of missingInteractionsPages) {
+          maxSyncedWindowRef.current.set(p.id, { days: 7, syncedAtMs: nowMs });
+        }
+        void runSyncForPages(missingInteractionsPages, 7, true);
+      }
+
+      if (dailyRefreshPages.length > 0) {
+        for (const p of dailyRefreshPages) {
+          const prev = maxSyncedWindowRef.current.get(p.id);
+          maxSyncedWindowRef.current.set(p.id, {
+            days: Math.max(2, prev?.days ?? 2),
+            syncedAtMs: nowMs,
+          });
+        }
+        void runSyncForPages(dailyRefreshPages, 2, true);
+      }
+    };
+
+    runFreshAutoSync(false);
+
+    const timer = window.setInterval(() => {
+      runFreshAutoSync(true);
+    }, AUTO_SYNC_TTL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        runFreshAutoSync(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [uid, fbStatus?.connected, pagesLoaded, reportsLoaded, interactionsLoaded, pages, runSyncForPages]);
 
   if (!authReady) {
     return (
@@ -249,7 +397,7 @@ function WorkspaceShell() {
     return <LoginScreen />;
   }
 
-  const loadingData = !pagesLoaded || !reportsLoaded;
+  const loadingData = !pagesLoaded || !reportsLoaded || !interactionsLoaded;
   const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? '';
 
   const handleOpenLogReport = (pageId?: string, date?: string) => {
@@ -314,39 +462,54 @@ function WorkspaceShell() {
   };
 
   const handleImportFbPage = async (fbPage: ManagedFacebookPage) => {
-    const newPageId = await createPage(uid, {
-      name: fbPage.name,
-      category: fbPage.category || 'អាជីវកម្មទូទៅ',
-      pageHandle: fbPage.link || '',
-      fbPageId: fbPage.id,
-      autoSyncEnabled: true,
-      dailyChatTarget: 30,
-      dailyCommentTarget: 20,
-      isActive: true,
-    });
+    if (pagesRef.current.some((p) => p.fbPageId === fbPage.id)) return;
+    if (importingFbIdsRef.current.has(fbPage.id)) return;
 
-    const tempPage: FacebookPage = {
-      id: newPageId,
-      ownerId: uid,
-      name: fbPage.name,
-      category: fbPage.category || 'អាជីវកម្មទូទៅ',
-      pageHandle: fbPage.link || '',
-      fbPageId: fbPage.id,
-      autoSyncEnabled: true,
-      lastSyncedAt: '',
-      dailyChatTarget: 30,
-      dailyCommentTarget: 20,
-      isActive: true,
-      createdAt: null,
-      updatedAt: null,
-    };
+    importingFbIdsRef.current.add(fbPage.id);
+    try {
+      const newPageId = await createPage(uid, {
+        name: fbPage.name,
+        category: fbPage.category || 'អាជីវកម្មទូទៅ',
+        pageHandle: fbPage.link || '',
+        fbPageId: fbPage.id,
+        autoSyncEnabled: true,
+        dailyChatTarget: 30,
+        dailyCommentTarget: 20,
+        isActive: true,
+      });
 
-    await runSyncForPages([tempPage], 7, false);
+      autoSyncedKeysRef.current.add(`${getTodayDateString()}_${newPageId}`);
+
+      const tempPage: FacebookPage = {
+        id: newPageId,
+        ownerId: uid,
+        name: fbPage.name,
+        category: fbPage.category || 'អាជីវកម្មទូទៅ',
+        pageHandle: fbPage.link || '',
+        fbPageId: fbPage.id,
+        autoSyncEnabled: true,
+        lastSyncedAt: '',
+        dailyChatTarget: 30,
+        dailyCommentTarget: 20,
+        isActive: true,
+        createdAt: null,
+        updatedAt: null,
+      };
+
+      await runSyncForPages([tempPage], 7, false);
+    } finally {
+      importingFbIdsRef.current.delete(fbPage.id);
+    }
   };
 
   const handleSyncNow = async (days: number) => {
     const linked = pages.filter((p) => p.isActive && Boolean(p.fbPageId));
     await runSyncForPages(linked, days, false);
+  };
+
+  const handleSyncSinglePage = async (page: FacebookPage, days: number) => {
+    if (!page.fbPageId) return;
+    await runSyncForPages([page], days, false);
   };
 
   const userInitial = (user.displayName || user.email || 'U').charAt(0).toUpperCase();
@@ -489,16 +652,21 @@ function WorkspaceShell() {
             <OverviewView
               pages={pages}
               reports={reports}
+              interactions={interactions}
               loading={loadingData}
               seeding={seeding}
               fbConnected={Boolean(fbStatus?.connected)}
               syncing={syncing}
+              syncMessage={syncMessage}
               onSyncNow={handleSyncNow}
+              onSyncPage={handleSyncSinglePage}
+              onAutoSyncRange={ensureRangeSynced}
               onSeedSample={handleSeedSample}
               onOpenNewPage={() => setPageModalState({ isOpen: true, editingPage: null })}
               onNavigatePages={() => setActiveTab('pages')}
               onOpenLogReport={handleOpenLogReport}
               onNavigateReports={() => setActiveTab('reports')}
+              onNavigateInteractions={() => setActiveTab('interactions')}
             />
           )}
 
@@ -509,6 +677,20 @@ function WorkspaceShell() {
               loading={loadingData}
               onOpenLogReport={handleOpenLogReport}
               onRequestDeleteReport={(report) => setDeleteTarget({ kind: 'report', report })}
+            />
+          )}
+
+          {activeTab === 'interactions' && (
+            <InteractionsView
+              pages={pages}
+              interactions={interactions}
+              loading={loadingData}
+              fbConnected={Boolean(fbStatus?.connected)}
+              syncing={syncing}
+              syncMessage={syncMessage}
+              onSyncNow={handleSyncNow}
+              onAutoSyncRange={ensureRangeSynced}
+              onNavigatePages={() => setActiveTab('pages')}
             />
           )}
 

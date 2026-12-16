@@ -125,6 +125,62 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation blueprint: PageInteraction
+    function isValidPageInteraction(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'pageId',
+          'pageName',
+          'interactionType',
+          'externalId',
+          'actorName',
+          'date',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'pageId',
+          'fbPageId',
+          'pageName',
+          'interactionType',
+          'externalId',
+          'actorId',
+          'actorName',
+          'message',
+          'date',
+          'occurredAt',
+          'permalinkUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.pageId is string
+        && isValidId(data.pageId)
+        && (!('fbPageId' in data) || (data.fbPageId is string && data.fbPageId.size() <= 64 && data.fbPageId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && data.pageName is string
+        && data.pageName.size() >= 1
+        && data.pageName.size() <= 80
+        && data.interactionType is string
+        && data.interactionType in ['comment', 'chat']
+        && data.externalId is string
+        && isValidId(data.externalId)
+        && (!('actorId' in data) || (data.actorId is string && data.actorId.size() <= 64 && data.actorId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && data.actorName is string
+        && data.actorName.size() >= 1
+        && data.actorName.size() <= 120
+        && (!('message' in data) || (data.message is string && data.message.size() <= 300))
+        && data.date is string
+        && data.date.size() == 10
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('occurredAt' in data) || (data.occurredAt is string && data.occurredAt.size() <= 40))
+        && (!('permalinkUrl' in data) || (data.permalinkUrl is string && data.permalinkUrl.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /pages/{pageId} {
       allow get: if isSignedIn()
         && isValidId(pageId)
@@ -191,6 +247,42 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(reportId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /pageInteractions/{interactionId} {
+      allow get: if isSignedIn()
+        && isValidId(interactionId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(interactionId)
+        && isValidPageInteraction(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/pages/$(incoming().pageId))
+        && get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.ownerId == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(interactionId)
+        && existing().ownerId == request.auth.uid
+        && isValidPageInteraction(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().pageId == existing().pageId
+        && incoming().externalId == existing().externalId
+        && incoming().date == existing().date
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['actorId', 'actorName', 'message', 'occurredAt', 'permalinkUrl', 'pageName', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['pageName', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(interactionId)
         && existing().ownerId == request.auth.uid;
     }
   }

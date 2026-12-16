@@ -18,6 +18,8 @@ import {
   exchangeForLongLivedToken,
   fetchDailyPageMetrics,
   fetchManagedPages,
+  type DailyPageMetricResult,
+  type SyncedInteractionItem,
 } from './facebookGraph.ts';
 
 const FACEBOOK_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
@@ -263,7 +265,7 @@ export function createApiApp() {
 
     const requestedDates = body.dates
       .filter((d): d is string => typeof d === 'string' && DATE_REGEX.test(d))
-      .slice(0, 14);
+      .slice(0, 31);
 
     if (requestedPageIds.length === 0 || requestedDates.length === 0) {
       res.status(400).json({ error: 'សូមជ្រើសរើស Page និងកាលបរិច្ឆេទត្រឹមត្រូវ។' });
@@ -294,14 +296,8 @@ export function createApiApp() {
       }
     }
 
-    const results: Array<{
-      fbPageId: string;
-      date: string;
-      chatCount: number;
-      commentCount: number;
-      chatSynced: boolean;
-      commentSynced: boolean;
-    }> = [];
+    const results: DailyPageMetricResult[] = [];
+    const interactions: SyncedInteractionItem[] = [];
     const errors: Array<{ fbPageId: string; message: string }> = [];
     const syncedAt = new Date().toISOString();
 
@@ -316,18 +312,22 @@ export function createApiApp() {
       }
 
       try {
-        const pageMetrics = await fetchDailyPageMetrics(
-          fbPageId,
-          pageSecret.pageAccessToken,
-          requestedDates,
-          tzOffsetMinutes,
-        );
+        const { metrics: pageMetrics, interactions: pageInteractions } =
+          await fetchDailyPageMetrics(
+            fbPageId,
+            pageSecret.pageAccessToken,
+            requestedDates,
+            tzOffsetMinutes,
+          );
         for (const m of pageMetrics) {
           results.push(m);
           session.cachedMetrics.set(`${fbPageId}_${m.date}`, {
             ...m,
             syncedAt,
           });
+        }
+        for (const item of pageInteractions) {
+          interactions.push(item);
         }
       } catch (err) {
         errors.push({
@@ -337,7 +337,7 @@ export function createApiApp() {
       }
     }
 
-    res.json({ results, errors, syncedAt });
+    res.json({ results, interactions, errors, syncedAt });
   });
 
   return app;

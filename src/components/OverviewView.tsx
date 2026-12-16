@@ -1,41 +1,55 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Database,
+  Download,
+  ExternalLink,
   FilePlus2,
   FolderPlus,
   Link2,
   MessageCircle,
   MessageSquare,
+  Pencil,
   RefreshCw,
+  Users,
 } from 'lucide-react';
 import { DailyTrendChart, type DailyChartPoint } from './DailyTrendChart';
+import { PageInteractionsModal } from './PageInteractionsModal';
+import { exportInteractionsToCsv } from '../lib/csvExport';
 import {
   enumerateDatesBetween,
   formatDisplayDate,
+  formatDisplayDateTime,
   formatNumber,
   getDateRangeBounds,
+  getDaysCountForRange,
   getTodayDateString,
   type DateRangeKey,
 } from '../lib/dateUtils';
-import type { DailyReport, FacebookPage } from '../types/report';
+import type { DailyReport, FacebookPage, PageInteraction } from '../types/report';
 
 interface OverviewViewProps {
   pages: FacebookPage[];
   reports: DailyReport[];
+  interactions: PageInteraction[];
   loading: boolean;
   seeding: boolean;
   fbConnected: boolean;
   syncing: boolean;
+  syncMessage: string | null;
   onSyncNow: (days: number) => Promise<void>;
+  onSyncPage: (page: FacebookPage, days: number) => Promise<void>;
+  onAutoSyncRange: (days: number, pageId?: string) => void;
   onSeedSample: () => Promise<void>;
   onOpenNewPage: () => void;
   onNavigatePages: () => void;
   onOpenLogReport: (pageId?: string, date?: string) => void;
   onNavigateReports: () => void;
+  onNavigateInteractions: () => void;
 }
 
 const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
+  { key: '1d', label: '១ ថ្ងៃ' },
   { key: '7d', label: '៧ ថ្ងៃ' },
   { key: '14d', label: '១៤ ថ្ងៃ' },
   { key: '30d', label: '៣០ ថ្ងៃ' },
@@ -45,23 +59,39 @@ const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
 export function OverviewView({
   pages,
   reports,
+  interactions,
   loading,
   seeding,
   fbConnected,
   syncing,
+  syncMessage,
   onSyncNow,
+  onSyncPage,
+  onAutoSyncRange,
   onSeedSample,
   onOpenNewPage,
   onNavigatePages,
   onOpenLogReport,
   onNavigateReports,
+  onNavigateInteractions,
 }: OverviewViewProps) {
   const [selectedPageId, setSelectedPageId] = useState<string>('all');
   const [dateRange, setDateRange] = useState<DateRangeKey>('7d');
+  const [selectedInteractionPage, setSelectedInteractionPage] = useState<FacebookPage | null>(null);
 
   const today = getTodayDateString();
   const { start, end } = useMemo(() => getDateRangeBounds(dateRange), [dateRange]);
-  const hasLinkedFbPages = useMemo(() => pages.some((p) => Boolean(p.fbPageId)), [pages]);
+  const hasLinkedFbPages = useMemo(
+    () => pages.some((p) => p.isActive && Boolean(p.fbPageId)),
+    [pages],
+  );
+  const syncDays = dateRange === '1d' ? 2 : getDaysCountForRange(dateRange);
+  const activeRangeLabel = RANGE_OPTIONS.find((r) => r.key === dateRange)?.label ?? '';
+
+  useEffect(() => {
+    if (!fbConnected || !hasLinkedFbPages) return;
+    onAutoSyncRange(syncDays, selectedPageId !== 'all' ? selectedPageId : undefined);
+  }, [fbConnected, hasLinkedFbPages, syncDays, selectedPageId, onAutoSyncRange]);
 
   const filteredReports = useMemo(() => {
     return reports.filter((r) => {
@@ -135,6 +165,9 @@ export function OverviewView({
       const avgChats = loggedDays > 0 ? Math.round(totalChats / loggedDays) : 0;
       const avgComments = loggedDays > 0 ? Math.round(totalComments / loggedDays) : 0;
       const todayReport = reports.find((r) => r.pageId === page.id && r.date === today);
+      const interactionCount = interactions.filter(
+        (item) => item.pageId === page.id && item.date >= start && item.date <= end,
+      ).length;
 
       return {
         page,
@@ -144,9 +177,32 @@ export function OverviewView({
         avgChats,
         avgComments,
         todayReport,
+        interactionCount,
       };
     });
-  }, [pages, filteredReports, reports, today]);
+  }, [pages, filteredReports, reports, interactions, today, start, end]);
+
+  const recentDailyReports = useMemo(() => {
+    return filteredReports.slice(0, 12);
+  }, [filteredReports]);
+
+  const filteredInteractions = useMemo(() => {
+    return interactions.filter((item) => {
+      if (item.date < start || item.date > end) return false;
+      if (selectedPageId !== 'all' && item.pageId !== selectedPageId) return false;
+      return true;
+    });
+  }, [interactions, start, end, selectedPageId]);
+
+  const recentInteractions = useMemo(() => {
+    return filteredInteractions.slice(0, 15);
+  }, [filteredInteractions]);
+
+  const pagesById = useMemo(() => {
+    const map = new Map<string, FacebookPage>();
+    pages.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [pages]);
 
   if (loading) {
     return (
@@ -242,12 +298,14 @@ export function OverviewView({
           {fbConnected && hasLinkedFbPages ? (
             <button
               type="button"
-              onClick={() => void onSyncNow(2)}
+              onClick={() => void onSyncNow(syncDays)}
               disabled={syncing}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span>{syncing ? 'កំពុងទាញទិន្នន័យ...' : 'ទាញទិន្នន័យ FB ឥឡូវនេះ'}</span>
+              <span>
+                {syncing ? 'កំពុងទាញទិន្នន័យ...' : `ទាញទិន្នន័យ FB (${activeRangeLabel})`}
+              </span>
             </button>
           ) : (
             <button
@@ -264,6 +322,12 @@ export function OverviewView({
           </span>
         </div>
       </div>
+
+      {syncMessage && (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-2.5 text-xs text-blue-800">
+          {syncMessage}
+        </div>
+      )}
 
       {/* 4-Column KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -364,77 +428,336 @@ export function OverviewView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {pageSummaries.map(({ page, totalChats, totalComments, avgChats, todayReport }) => {
-                const targetMet = page.dailyChatTarget > 0 && avgChats >= page.dailyChatTarget;
-                return (
-                  <tr key={page.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-3 px-5">
-                      <div className="font-medium text-slate-900">{page.name}</div>
-                      <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
-                        <span>{page.category}</span>
-                        {page.fbPageId && page.autoSyncEnabled && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-blue-600">Auto-Sync</span>
-                          </>
+              {pageSummaries.map(
+                ({ page, totalChats, totalComments, avgChats, todayReport, interactionCount }) => {
+                  const targetMet = page.dailyChatTarget > 0 && avgChats >= page.dailyChatTarget;
+                  return (
+                    <tr key={page.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="py-3 px-5">
+                        <div className="font-medium text-slate-900">{page.name}</div>
+                        <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
+                          <span>{page.category}</span>
+                          {page.fbPageId && page.autoSyncEnabled && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-blue-600">Auto-Sync</span>
+                            </>
+                          )}
+                          {!page.isActive && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-700">ផ្អាកតាមដាន</span>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                        {todayReport ? (
+                          <span className="font-semibold text-blue-700">
+                            {formatNumber(todayReport.chatCount)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
                         )}
-                        {!page.isActive && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-amber-700">ផ្អាកតាមដាន</span>
-                          </>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                        {todayReport ? (
+                          <span className="font-semibold text-teal-700">
+                            {formatNumber(todayReport.commentCount)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
                         )}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums">
-                      {todayReport ? (
-                        <span className="font-semibold text-blue-700">
-                          {formatNumber(todayReport.chatCount)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
+                        {formatNumber(totalChats)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
+                        {formatNumber(totalComments)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                        <span className={targetMet ? 'text-emerald-700 font-medium' : 'text-slate-700'}>
+                          {formatNumber(avgChats)}
                         </span>
-                      ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums">
-                      {todayReport ? (
-                        <span className="font-semibold text-teal-700">
-                          {formatNumber(todayReport.commentCount)}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                      {formatNumber(totalChats)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                      {formatNumber(totalComments)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums">
-                      <span className={targetMet ? 'text-emerald-700 font-medium' : 'text-slate-700'}>
-                        {formatNumber(avgChats)}
-                      </span>
-                      {page.dailyChatTarget > 0 && (
-                        <span className="text-xs text-slate-400"> / {formatNumber(page.dailyChatTarget)}</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onOpenLogReport(page.id, today)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <FilePlus2 className="w-3.5 h-3.5" />
-                        {todayReport ? 'កែប្រែថ្ងៃនេះ' : 'កត់ត្រាថ្ងៃនេះ'}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
+                        {page.dailyChatTarget > 0 && (
+                          <span className="text-xs text-slate-400">
+                            {' '}
+                            / {formatNumber(page.dailyChatTarget)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-5 text-right">
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedInteractionPage(page)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            <span>ឈ្មោះអ្នក Comment / Chat</span>
+                            <span className="font-mono tabular-nums">
+                              ({formatNumber(interactionCount)})
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenLogReport(page.id, today)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <FilePlus2 className="w-3.5 h-3.5" />
+                            {todayReport ? 'កែប្រែថ្ងៃនេះ' : 'កត់ត្រាថ្ងៃនេះ'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                },
+              )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* Automatic Recent Daily Reports */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              របាយការណ៍ប្រចាំថ្ងៃថ្មីៗ (ស្វ័យប្រវត្តិ)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              បង្ហាញទិន្នន័យអ្នកចូល Chat និង Comment ប្រចាំថ្ងៃថ្មីៗតាម Page នីមួយៗ ({activeRangeLabel})
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onNavigateReports}
+            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
+          >
+            មើលរបាយការណ៍ទាំងអស់
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {recentDailyReports.length === 0 ? (
+          <div className="p-8 text-center space-y-2">
+            <p className="text-sm font-medium text-slate-800">
+              មិនទាន់មានរបាយការណ៍ប្រចាំថ្ងៃក្នុងចន្លោះពេលនេះទេ
+            </p>
+            <p className="text-xs text-slate-500">
+              {fbConnected && hasLinkedFbPages
+                ? 'សូមចុច «ទាញទិន្នន័យ FB» ខាងលើ ដើម្បីទាញរបាយការណ៍ថ្មីៗដោយស្វ័យប្រវត្តិ។'
+                : 'សូមភ្ជាប់ Facebook ឬចុច «កត់ត្រារបាយការណ៍ថ្ងៃនេះ» ដើម្បីបញ្ចូលទិន្នន័យ។'}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-5">កាលបរិច្ឆេទ</th>
+                  <th className="py-2.5 px-4">ឈ្មោះ Page</th>
+                  <th className="py-2.5 px-4 text-right">អ្នកចូល Chat</th>
+                  <th className="py-2.5 px-4 text-right">Comment</th>
+                  <th className="py-2.5 px-4 text-right">សរុប</th>
+                  <th className="py-2.5 px-4">ប្រភព</th>
+                  <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {recentDailyReports.map((report) => {
+                  const pageObj = pagesById.get(report.pageId);
+                  const total = report.chatCount + report.commentCount;
+                  return (
+                    <tr key={report.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="py-2.5 px-5 whitespace-nowrap font-mono tabular-nums text-xs text-slate-700">
+                        {formatDisplayDate(report.date)}
+                      </td>
+                      <td className="py-2.5 px-4 font-medium text-slate-900">
+                        {report.pageName}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700">
+                        {formatNumber(report.chatCount)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
+                        {formatNumber(report.commentCount)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-800">
+                        {formatNumber(total)}
+                      </td>
+                      <td className="py-2.5 px-4 whitespace-nowrap text-xs">
+                        {report.syncSource === 'facebook' ? (
+                          <span className="text-blue-700 font-medium">Facebook Auto</span>
+                        ) : (
+                          <span className="text-slate-600">ដោយដៃ</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-5 text-right">
+                        <div className="inline-flex items-center justify-end gap-2">
+                          {pageObj && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedInteractionPage(pageObj)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 whitespace-nowrap shrink-0"
+                            >
+                              <Users className="w-3.5 h-3.5" />
+                              <span>មើលឈ្មោះ</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenLogReport(report.pageId, report.date)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-blue-700 whitespace-nowrap shrink-0"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>កែប្រែ</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Automatic Commenter & Chatter Names Report */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-5 py-4 border-b border-slate-200">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              របាយការណ៍ឈ្មោះ «ឈ្មោះអ្នក Comment / Chat» (ស្វ័យប្រវត្តិ)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              ទាញឈ្មោះអ្នកចូល Comment និង Chat ដោយស្វ័យប្រវត្តិក្នុងចន្លោះពេល {activeRangeLabel} (សរុប{' '}
+              <span className="font-mono tabular-nums font-medium text-slate-700">
+                {formatNumber(filteredInteractions.length)}
+              </span>{' '}
+              កំណត់ត្រា)
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                exportInteractionsToCsv(
+                  selectedPageId === 'all'
+                    ? 'គ្រប់ Page ទាំងអស់'
+                    : pagesById.get(selectedPageId)?.name ?? 'Page Facebook',
+                  filteredInteractions,
+                )
+              }
+              disabled={filteredInteractions.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>ទាញយក CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={onNavigateInteractions}
+              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
+            >
+              មើលរបាយការណ៍ឈ្មោះទាំងអស់
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {recentInteractions.length === 0 ? (
+          <div className="p-8 text-center space-y-2">
+            <p className="text-sm font-medium text-slate-800">
+              {syncing
+                ? 'កំពុងទាញឈ្មោះអ្នក Comment / Chat ពី Facebook ដោយស្វ័យប្រវត្តិ...'
+                : 'មិនទាន់មានទិន្នន័យឈ្មោះអ្នក Comment ឬ Chat ក្នុងចន្លោះពេលនេះទេ'}
+            </p>
+            <p className="text-xs text-slate-500">
+              {fbConnected && hasLinkedFbPages
+                ? 'ប្រព័ន្ធនឹងទាញទិន្នន័យឈ្មោះដោយស្វ័យប្រវត្តិ ឬអ្នកអាចចុច «ទាញទិន្នន័យ FB» ខាងលើ។'
+                : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «គ្រប់គ្រង Page» ដើម្បីទាញឈ្មោះអ្នក Comment / Chat ដោយស្វ័យប្រវត្តិ។'}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-5">ថ្ងៃ និងម៉ោង</th>
+                  <th className="py-2.5 px-4">ឈ្មោះ Page</th>
+                  <th className="py-2.5 px-4">ប្រភេទ</th>
+                  <th className="py-2.5 px-4">ឈ្មោះអ្នកប្រើប្រាស់</th>
+                  <th className="py-2.5 px-4">ខ្លឹមសារ Comment / Chat</th>
+                  <th className="py-2.5 px-5 text-right">តំណភ្ជាប់</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {recentInteractions.map((item) => (
+                  <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-2.5 px-5 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
+                      {formatDisplayDateTime(item.occurredAt, item.date)}
+                    </td>
+                    <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                      {pagesById.get(item.pageId)?.name ?? item.pageName}
+                    </td>
+                    <td className="py-2.5 px-4 whitespace-nowrap">
+                      {item.interactionType === 'chat' ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          Chat
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700">
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          Comment
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-4 font-medium text-slate-900 whitespace-nowrap">
+                      {item.actorName}
+                    </td>
+                    <td
+                      className="py-2.5 px-4 text-xs text-slate-600 max-w-sm truncate"
+                      title={item.message}
+                    >
+                      {item.message || <span className="text-slate-400">—</span>}
+                    </td>
+                    <td className="py-2.5 px-5 text-right whitespace-nowrap">
+                      {item.permalinkUrl ? (
+                        <a
+                          href={item.permalinkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                        >
+                          <span>មើល Post</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : (
+                        <span className="text-xs text-slate-400">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {selectedInteractionPage && (
+        <PageInteractionsModal
+          page={selectedInteractionPage}
+          interactions={interactions}
+          initialRange={dateRange}
+          fbConnected={fbConnected}
+          syncing={syncing}
+          onSyncPage={onSyncPage}
+          onAutoSyncPageRange={(page, days) => onAutoSyncRange(days, page.id)}
+          onClose={() => setSelectedInteractionPage(null)}
+        />
+      )}
     </div>
   );
 }

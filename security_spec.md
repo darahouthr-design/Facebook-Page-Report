@@ -6,8 +6,9 @@
 3. `ownerId` and `createdAt` are immutable after document creation.
 4. `pageId` and `date` on `/dailyReports/{reportId}` are immutable after creation; `date` must match `^\d{4}-\d{2}-\d{2}$`.
 5. Numeric counters (`chatCount`, `commentCount`, `dailyChatTarget`, `dailyCommentTarget`) are strictly bounded integers (`>= 0`), preventing negative numbers or float/string poisoning.
-6. All strings (`name`, `category`, `pageHandle`, `pageName`, `note`) enforce strict `.size()` bounds to prevent Denial of Wallet storage exhaustion.
-7. List queries (`allow list`) require `existing().ownerId == request.auth.uid` so unauthorized scraping is rejected at the rule level.
+6. All strings (`name`, `category`, `pageHandle`, `pageName`, `note`, `actorName`, `message`, `permalinkUrl`) enforce strict `.size()` bounds to prevent Denial of Wallet storage exhaustion.
+7. Every `/pageInteractions/{interactionId}` document must belong to `ownerId == request.auth.uid`, reference an existing parent `/pages/{pageId}` owned by the same user, and keep `ownerId`, `pageId`, `externalId`, `date`, and `createdAt` immutable.
+8. List queries (`allow list`) require `existing().ownerId == request.auth.uid` so unauthorized scraping is rejected at the rule level.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unauthenticated Write**: Creating a `pages` doc with `request.auth == null` -> `PERMISSION_DENIED`.

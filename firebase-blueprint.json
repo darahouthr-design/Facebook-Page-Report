@@ -153,6 +153,111 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PageInteraction": {
+      "title": "PageInteraction",
+      "description": "Individual commenter or chat participant synced from Facebook Graph API for a specific Page and date.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owner user."
+        },
+        "pageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent FacebookPage document."
+        },
+        "fbPageId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Facebook Graph API Page ID."
+        },
+        "pageName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the Facebook Page."
+        },
+        "interactionType": {
+          "type": "string",
+          "enum": ["comment", "chat"],
+          "description": "Whether this interaction is a post Comment or Messenger Chat."
+        },
+        "externalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sanitized Facebook comment or conversation ID."
+        },
+        "actorId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional Facebook user/sender ID."
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the commenter or chat participant."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional comment text or chat snippet."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Local interaction date in YYYY-MM-DD format."
+        },
+        "occurredAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "ISO timestamp of the comment or conversation update."
+        },
+        "permalinkUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional Facebook post permalink URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "pageId",
+        "pageName",
+        "interactionType",
+        "externalId",
+        "actorName",
+        "date",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -167,6 +272,12 @@
         "$ref": "#/entities/DailyReport"
       },
       "description": "Stores daily Chat and Comment report entries linked to a FacebookPage."
+    },
+    "/pageInteractions/{interactionId}": {
+      "schema": {
+        "$ref": "#/entities/PageInteraction"
+      },
+      "description": "Stores synced Facebook commenter and chat participant names per Page."
     }
   }
 }
