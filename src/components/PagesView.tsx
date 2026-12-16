@@ -17,6 +17,7 @@ interface PagesViewProps {
   reports: DailyReport[];
   loading: boolean;
   fbStatus: FacebookAuthStatus | null;
+  fbStatusError: string | null;
   managedFacebookPages: ManagedFacebookPage[];
   syncing: boolean;
   syncMessage: string | null;
@@ -37,6 +38,7 @@ export function PagesView({
   reports,
   loading,
   fbStatus,
+  fbStatusError,
   managedFacebookPages,
   syncing,
   syncMessage,
@@ -67,6 +69,7 @@ export function PagesView({
     <div className="space-y-6">
       <FacebookConnectPanel
         status={fbStatus}
+        statusError={fbStatusError}
         managedPages={managedFacebookPages}
         trackedPages={pages}
         syncing={syncing}

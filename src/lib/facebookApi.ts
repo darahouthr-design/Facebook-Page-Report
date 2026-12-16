@@ -17,6 +17,8 @@ export interface SyncedPageMetric {
   date: string;
   chatCount: number;
   commentCount: number;
+  chatSynced?: boolean;
+  commentSynced?: boolean;
 }
 
 export interface SyncResponse {
@@ -31,14 +33,21 @@ export function isTrustedOAuthOrigin(origin: string): boolean {
 
 export async function getFacebookAuthStatus(): Promise<FacebookAuthStatus> {
   const resp = await fetch('/api/auth/status', { credentials: 'include' });
-  if (!resp.ok) {
-    throw new Error('មិនអាចពិនិត្យស្ថានភាពការភ្ជាប់ Facebook បានទេ។');
+  const contentType = resp.headers.get('content-type') || '';
+  if (!resp.ok || !contentType.includes('application/json')) {
+    throw new Error(
+      'មិនអាចភ្ជាប់ទៅកាន់ Backend API (/api/auth/status) បានទេ។ សូមប្រាកដថាអ្នកបាន Deploy ជាមួយ Serverless API (/api/index) ឬបើកកម្មវិធីលើ AI Studio URL។',
+    );
   }
   return (await resp.json()) as FacebookAuthStatus;
 }
 
 export async function getFacebookAuthUrl(): Promise<string> {
   const resp = await fetch('/api/auth/url', { credentials: 'include' });
+  const contentType = resp.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Backend API (/api/auth/url) មិនឆ្លើយតបជាទម្រង់ JSON ទេ។');
+  }
   const body = (await resp.json()) as { url?: string; error?: string };
   if (!resp.ok || !body.url) {
     throw new Error(body.error || 'មិនអាចបង្កើតតំណភ្ជាប់ Facebook OAuth បានទេ។');

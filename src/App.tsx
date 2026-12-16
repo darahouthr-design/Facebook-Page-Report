@@ -74,6 +74,7 @@ function WorkspaceShell() {
 
   // Facebook OAuth & Sync state
   const [fbStatus, setFbStatus] = useState<FacebookAuthStatus | null>(null);
+  const [fbStatusError, setFbStatusError] = useState<string | null>(null);
   const [managedFacebookPages, setManagedFacebookPages] = useState<ManagedFacebookPage[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -136,6 +137,7 @@ function WorkspaceShell() {
   }, [authReady, uid]);
 
   const refreshFacebookStatus = useCallback(async () => {
+    setFbStatusError(null);
     try {
       const nextStatus = await getFacebookAuthStatus();
       setFbStatus(nextStatus);
@@ -146,6 +148,11 @@ function WorkspaceShell() {
         setManagedFacebookPages([]);
       }
     } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'មិនអាចពិនិត្យការភ្ជាប់ Facebook បានទេ។';
+      setFbStatusError(msg);
       console.error('Failed to load Facebook status:', err);
     }
   }, []);
@@ -177,9 +184,19 @@ function WorkspaceShell() {
           resp.syncedAt,
         );
         if (!isAuto || updatedCount > 0) {
-          setSyncMessage(
-            `បានទាញទិន្នន័យពី Facebook ជោគជ័យ (${resp.results.length} កំណត់ត្រា · ធ្វើបច្ចុប្បន្នភាព ${updatedCount} ថ្មី)`,
-          );
+          const chatUnavailable =
+            resp.results.length > 0 && resp.results.some((r) => r.chatSynced === false);
+          if (resp.results.length === 0 && resp.errors.length > 0) {
+            setSyncMessage(resp.errors[0].message);
+          } else if (chatUnavailable) {
+            setSyncMessage(
+              `បានទាញទិន្នន័យ Comment ពី Facebook ជោគជ័យ (${resp.results.length} កំណត់ត្រា · ធ្វើបច្ចុប្បន្នភាព ${updatedCount} ថ្មី)។ ចំណាំ៖ ទិន្នន័យ Chat ត្រូវការសិទ្ធិ pages_messaging ពី Meta ដូច្នេះអ្នកអាចបញ្ចូលចំនួន Chat ដោយដៃបាន។`,
+            );
+          } else {
+            setSyncMessage(
+              `បានទាញទិន្នន័យពី Facebook ជោគជ័យ (${resp.results.length} កំណត់ត្រា · ធ្វើបច្ចុប្បន្នភាព ${updatedCount} ថ្មី)`,
+            );
+          }
         }
       } catch (err) {
         if (!isAuto) {
@@ -501,6 +518,7 @@ function WorkspaceShell() {
               reports={reports}
               loading={loadingData}
               fbStatus={fbStatus}
+              fbStatusError={fbStatusError}
               managedFacebookPages={managedFacebookPages}
               syncing={syncing}
               syncMessage={syncMessage}

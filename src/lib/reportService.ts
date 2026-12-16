@@ -352,8 +352,13 @@ export async function applySyncedMetricsToFirestore(
 
     const reportId = buildReportId(page.id, metric.date);
     const existing = existingById.get(reportId);
-    const chatCount = clampInt(metric.chatCount, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
-    const commentCount = clampInt(metric.commentCount, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
+    const rawChat =
+      metric.chatSynced === false && existing ? existing.chatCount : metric.chatCount;
+    const rawComment =
+      metric.commentSynced === false && existing ? existing.commentCount : metric.commentCount;
+
+    const chatCount = clampInt(rawChat, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
+    const commentCount = clampInt(rawComment, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
 
     touchedPageIds.add(page.id);
 

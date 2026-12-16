@@ -125,12 +125,21 @@ function isTrustedGraphNextUrl(urlStr: string): boolean {
   }
 }
 
+export interface DailyPageMetricResult {
+  fbPageId: string;
+  date: string;
+  chatCount: number;
+  commentCount: number;
+  chatSynced: boolean;
+  commentSynced: boolean;
+}
+
 export async function fetchDailyPageMetrics(
   fbPageId: string,
   pageAccessToken: string,
   targetDates: string[],
   tzOffsetMinutes: number,
-): Promise<Array<{ fbPageId: string; date: string; chatCount: number; commentCount: number }>> {
+): Promise<DailyPageMetricResult[]> {
   if (!NUMERIC_ID_REGEX.test(fbPageId)) {
     throw new Error('Invalid Facebook Page ID');
   }
@@ -146,93 +155,114 @@ export async function fetchDailyPageMetrics(
     commentCounts.set(d, 0);
   }
 
-  // 1. Fetch active conversations (Chats) per day
-  let convUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/conversations?${new URLSearchParams({
-    fields: 'id,updated_time',
-    limit: '100',
-    access_token: pageAccessToken,
-  }).toString()}`;
+  let chatSynced = false;
+  let commentSynced = false;
+  let chatErrorMsg: string | null = null;
+  let commentErrorMsg: string | null = null;
 
-  let convPages = 0;
-  while (convUrl && convPages < 5) {
-    const resp = await fetch(convUrl);
-    const body = (await resp.json()) as GraphConversationsResponse;
-    if (!resp.ok || body.error) {
-      throw new Error(body.error?.message || 'មិនអាចទាញទិន្នន័យ Chat ពី Facebook Page បានទេ');
-    }
+  // 1. Fetch active conversations (Chats) per day (optional if pages_messaging is unavailable)
+  try {
+    let convUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/conversations?${new URLSearchParams({
+      fields: 'id,updated_time',
+      limit: '100',
+      access_token: pageAccessToken,
+    }).toString()}`;
 
-    let hitOlderThanRange = false;
-    for (const conv of body.data ?? []) {
-      if (!conv.updated_time) continue;
-      const dateKey = toLocalDateKey(conv.updated_time, tzOffsetMinutes);
-      if (!dateKey) continue;
-      if (dateSet.has(dateKey)) {
-        chatCounts.set(dateKey, (chatCounts.get(dateKey) ?? 0) + 1);
-      } else if (earliestDate && dateKey < earliestDate) {
-        hitOlderThanRange = true;
+    let convPages = 0;
+    while (convUrl && convPages < 5) {
+      const resp = await fetch(convUrl);
+      const body = (await resp.json()) as GraphConversationsResponse;
+      if (!resp.ok || body.error) {
+        throw new Error(body.error?.message || 'មិនអាចទាញទិន្នន័យ Chat ពី Facebook Page បានទេ');
       }
-    }
 
-    if (hitOlderThanRange || !body.paging?.next || !isTrustedGraphNextUrl(body.paging.next)) {
-      convUrl = null;
-    } else {
-      convUrl = body.paging.next;
-    }
-    convPages += 1;
-  }
-
-  // 2. Fetch comments across recent Page posts
-  let feedUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/feed?${new URLSearchParams({
-    fields: 'id,created_time,comments.limit(100){id,created_time}',
-    limit: '25',
-    access_token: pageAccessToken,
-  }).toString()}`;
-
-  let feedPages = 0;
-  while (feedUrl && feedPages < 4) {
-    const resp = await fetch(feedUrl);
-    const body = (await resp.json()) as GraphFeedResponse;
-    if (!resp.ok || body.error) {
-      throw new Error(body.error?.message || 'មិនអាចទាញទិន្នន័យ Comment ពី Facebook Page បានទេ');
-    }
-
-    for (const post of body.data ?? []) {
-      const firstPageComments = post.comments?.data ?? [];
-      for (const comment of firstPageComments) {
-        if (!comment.created_time) continue;
-        const dateKey = toLocalDateKey(comment.created_time, tzOffsetMinutes);
-        if (dateKey && dateSet.has(dateKey)) {
-          commentCounts.set(dateKey, (commentCounts.get(dateKey) ?? 0) + 1);
+      let hitOlderThanRange = false;
+      for (const conv of body.data ?? []) {
+        if (!conv.updated_time) continue;
+        const dateKey = toLocalDateKey(conv.updated_time, tzOffsetMinutes);
+        if (!dateKey) continue;
+        if (dateSet.has(dateKey)) {
+          chatCounts.set(dateKey, (chatCounts.get(dateKey) ?? 0) + 1);
+        } else if (earliestDate && dateKey < earliestDate) {
+          hitOlderThanRange = true;
         }
       }
 
-      let nextCommentUrl = post.comments?.paging?.next;
-      let commentPages = 0;
-      while (nextCommentUrl && isTrustedGraphNextUrl(nextCommentUrl) && commentPages < 3) {
-        const cResp = await fetch(nextCommentUrl);
-        if (!cResp.ok) break;
-        const cBody = (await cResp.json()) as {
-          data?: Array<{ created_time?: string }>;
-          paging?: { next?: string };
-        };
-        for (const comment of cBody.data ?? []) {
+      if (hitOlderThanRange || !body.paging?.next || !isTrustedGraphNextUrl(body.paging.next)) {
+        convUrl = null;
+      } else {
+        convUrl = body.paging.next;
+      }
+      convPages += 1;
+    }
+    chatSynced = true;
+  } catch (err) {
+    chatErrorMsg = err instanceof Error ? err.message : 'Conversations permission unavailable';
+  }
+
+  // 2. Fetch comments across recent Page posts
+  try {
+    let feedUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/feed?${new URLSearchParams({
+      fields: 'id,created_time,comments.limit(100){id,created_time}',
+      limit: '25',
+      access_token: pageAccessToken,
+    }).toString()}`;
+
+    let feedPages = 0;
+    while (feedUrl && feedPages < 4) {
+      const resp = await fetch(feedUrl);
+      const body = (await resp.json()) as GraphFeedResponse;
+      if (!resp.ok || body.error) {
+        throw new Error(body.error?.message || 'មិនអាចទាញទិន្នន័យ Comment ពី Facebook Page បានទេ');
+      }
+
+      for (const post of body.data ?? []) {
+        const firstPageComments = post.comments?.data ?? [];
+        for (const comment of firstPageComments) {
           if (!comment.created_time) continue;
           const dateKey = toLocalDateKey(comment.created_time, tzOffsetMinutes);
           if (dateKey && dateSet.has(dateKey)) {
             commentCounts.set(dateKey, (commentCounts.get(dateKey) ?? 0) + 1);
           }
         }
-        nextCommentUrl = cBody.paging?.next;
-        commentPages += 1;
-      }
-    }
 
-    if (!body.paging?.next || !isTrustedGraphNextUrl(body.paging.next)) {
-      feedUrl = null;
-    } else {
-      feedUrl = body.paging.next;
+        let nextCommentUrl = post.comments?.paging?.next;
+        let commentPages = 0;
+        while (nextCommentUrl && isTrustedGraphNextUrl(nextCommentUrl) && commentPages < 3) {
+          const cResp = await fetch(nextCommentUrl);
+          if (!cResp.ok) break;
+          const cBody = (await cResp.json()) as {
+            data?: Array<{ created_time?: string }>;
+            paging?: { next?: string };
+          };
+          for (const comment of cBody.data ?? []) {
+            if (!comment.created_time) continue;
+            const dateKey = toLocalDateKey(comment.created_time, tzOffsetMinutes);
+            if (dateKey && dateSet.has(dateKey)) {
+              commentCounts.set(dateKey, (commentCounts.get(dateKey) ?? 0) + 1);
+            }
+          }
+          nextCommentUrl = cBody.paging?.next;
+          commentPages += 1;
+        }
+      }
+
+      if (!body.paging?.next || !isTrustedGraphNextUrl(body.paging.next)) {
+        feedUrl = null;
+      } else {
+        feedUrl = body.paging.next;
+      }
+      feedPages += 1;
     }
-    feedPages += 1;
+    commentSynced = true;
+  } catch (err) {
+    commentErrorMsg = err instanceof Error ? err.message : 'Feed comments unavailable';
+  }
+
+  if (!chatSynced && !commentSynced) {
+    throw new Error(
+      commentErrorMsg || chatErrorMsg || 'មិនអាចទាញទិន្នន័យ Chat និង Comment ពី Facebook Page បានទេ',
+    );
   }
 
   return sortedDates.map((date) => ({
@@ -240,5 +270,7 @@ export async function fetchDailyPageMetrics(
     date,
     chatCount: chatCounts.get(date) ?? 0,
     commentCount: commentCounts.get(date) ?? 0,
+    chatSynced,
+    commentSynced,
   }));
 }

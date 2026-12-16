@@ -17,6 +17,7 @@ import type { FacebookPage } from '../types/report';
 
 interface FacebookConnectPanelProps {
   status: FacebookAuthStatus | null;
+  statusError: string | null;
   managedPages: ManagedFacebookPage[];
   trackedPages: FacebookPage[];
   syncing: boolean;
@@ -30,6 +31,7 @@ interface FacebookConnectPanelProps {
 
 export function FacebookConnectPanel({
   status,
+  statusError,
   managedPages,
   trackedPages,
   syncing,
@@ -196,14 +198,29 @@ export function FacebookConnectPanel({
             className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 self-start md:self-auto"
           >
             <Link2 className="w-4 h-4" />
-            <span>{connecting ? 'កំពុងភ្ជាប់...' : 'ភ្ជាប់គណនី Facebook'}</span>
+            <span>
+              {connecting
+                ? 'កំពុងភ្ជាប់...'
+                : status === null && !statusError
+                  ? 'កំពុងពិនិត្យ...'
+                  : 'ភ្ជាប់គណនី Facebook'}
+            </span>
           </button>
         )}
       </div>
 
-      {error && (
-        <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
-          {error}
+      {(error || statusError) && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <span>{error || statusError}</span>
+          {statusError && (
+            <button
+              type="button"
+              onClick={() => void onRefreshStatus()}
+              className="text-xs font-medium text-red-800 underline hover:text-red-900 whitespace-nowrap shrink-0 self-start sm:self-auto"
+            >
+              សាកល្បងម្ដងទៀត
+            </button>
+          )}
         </div>
       )}
 
@@ -245,6 +262,62 @@ export function FacebookConnectPanel({
             <code className="font-mono font-semibold">FACEBOOK_APP_SECRET</code> នៅក្នុង Settings &gt; Secrets។
           </p>
         </div>
+      )}
+
+      {status?.configured && !status.connected && (
+        <details className="text-xs text-slate-600 border-t border-slate-100 pt-3">
+          <summary className="cursor-pointer font-medium text-slate-700 hover:text-slate-900 select-none">
+            ជួបបញ្ហាពេលភ្ជាប់ Facebook (Domain 1349048 ឬ Invalid Scopes)? មើលវិធីកំណត់នៅ Meta
+          </summary>
+          <div className="mt-2.5 p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5 text-slate-700 leading-relaxed">
+            <p className="font-medium text-slate-900">
+              ១. កំណត់ Domain និង Redirect URI (កែបញ្ហា error_code=1349048)៖
+            </p>
+            <ol className="list-decimal list-inside space-y-1">
+              <li>
+                ចូលទៅ <strong>Meta for Developers &rarr; App Settings &rarr; Basic &rarr; App Domains</strong> រួចបន្ថែម Domain បច្ចុប្បន្ន៖{' '}
+                <code className="font-mono text-[11px] bg-white px-1.5 py-0.5 border border-slate-200 rounded">
+                  {typeof window !== 'undefined' ? window.location.hostname : ''}
+                </code>
+              </li>
+              <li>
+                ចូលទៅ <strong>Facebook Login &rarr; Settings &rarr; Valid OAuth Redirect URIs</strong> រួចបន្ថែម Link ខាងក្រោម ហើយចុច <strong>Save Changes</strong>៖
+              </li>
+            </ol>
+            <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-md px-3 py-2">
+              <code className="font-mono text-[11px] text-slate-800 truncate flex-1">
+                {callbackUrl}
+              </code>
+              <button
+                type="button"
+                onClick={() => void handleCopyCallback()}
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap shrink-0"
+              >
+                {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedUrl ? 'បានចម្លង' : 'ចម្លង'}</span>
+              </button>
+            </div>
+
+            <p className="font-medium text-slate-900 pt-1">
+              ២. បើកសិទ្ធិ Page Permissions (កែបញ្ហា Invalid Scopes)៖
+            </p>
+            <ol className="list-decimal list-inside space-y-1">
+              <li>
+                ចូលទៅ <strong>Use cases</strong> រួចជ្រើសរើស Business / Manage everything on your Page (ឬ <strong>Facebook Login for Business</strong>)។
+              </li>
+              <li>
+                ចុច <strong>Customize / Permissions</strong> រួចបន្ថែមសិទ្ធិទាំង ៣ នេះ៖{' '}
+                <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_show_list</code>,{' '}
+                <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_read_engagement</code>,{' '}
+                <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_read_user_content</code>។
+              </li>
+              <li>
+                ប្រសិនបើប្រើ Configuration ID សូមដាក់លេខសម្គាល់ទៅក្នុង Secret ឈ្មោះ{' '}
+                <code className="font-mono font-semibold">FACEBOOK_LOGIN_CONFIG_ID</code>។
+              </li>
+            </ol>
+          </div>
+        </details>
       )}
 
       {status?.connected && (
