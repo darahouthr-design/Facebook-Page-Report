@@ -27,6 +27,7 @@ const FACEBOOK_TOKEN_URL = 'https://graph.facebook.com/v21.0/oauth/access_token'
 const DEFAULT_FACEBOOK_SCOPES = [
   'pages_show_list',
   'pages_read_engagement',
+  'pages_messaging',
   'pages_read_user_content',
 ].join(',');
 

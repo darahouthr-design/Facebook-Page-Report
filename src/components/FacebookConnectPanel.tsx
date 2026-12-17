@@ -306,9 +306,10 @@ export function FacebookConnectPanel({
                 ចូលទៅ <strong>Use cases</strong> រួចជ្រើសរើស Business / Manage everything on your Page (ឬ <strong>Facebook Login for Business</strong>)។
               </li>
               <li>
-                ចុច <strong>Customize / Permissions</strong> រួចបន្ថែមសិទ្ធិទាំង ៣ នេះ៖{' '}
+                ចុច <strong>Customize / Permissions</strong> រួចបន្ថែមសិទ្ធិទាំង ៤ នេះ៖{' '}
                 <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_show_list</code>,{' '}
                 <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_read_engagement</code>,{' '}
+                <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_messaging</code>,{' '}
                 <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_read_user_content</code>។
               </li>
               <li>
