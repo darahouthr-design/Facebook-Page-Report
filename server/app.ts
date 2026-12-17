@@ -341,5 +341,21 @@ export function createApiApp() {
     res.json({ results, interactions, errors, syncedAt });
   });
 
+  app.use(
+    '/api',
+    (
+      err: unknown,
+      _req: Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      console.error('Unhandled API error:', err);
+      if (res.headersSent) return;
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Internal server error',
+      });
+    },
+  );
+
   return app;
 }

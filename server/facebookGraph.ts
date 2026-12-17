@@ -37,6 +37,15 @@ interface GraphConversationsResponse extends GraphErrorPayload {
         name?: string;
       }>;
     };
+    messages?: {
+      data?: Array<{
+        from?: {
+          id?: string;
+          name?: string;
+        };
+        message?: string;
+      }>;
+    };
   }>;
   paging?: {
     next?: string;
@@ -153,6 +162,16 @@ function isTrustedGraphNextUrl(urlStr: string): boolean {
   }
 }
 
+async function fetchGraphJson<T>(url: string, timeoutMs = 8000): Promise<{ ok: boolean; body: T }> {
+  const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  const text = await resp.text();
+  try {
+    return { ok: resp.ok, body: JSON.parse(text) as T };
+  } catch {
+    throw new Error('Facebook Graph API មិនឆ្លើយតបជាទម្រង់ JSON ទេ');
+  }
+}
+
 function sanitizeSafeExternalId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
   return cleaned || `item_${Date.now()}`;
@@ -228,20 +247,23 @@ export async function fetchDailyPageMetrics(
   let commentSynced = false;
   let chatErrorMsg: string | null = null;
   let commentErrorMsg: string | null = null;
+  const deadlineMs = Date.now() + 18000;
 
   // 1. Fetch active conversations (Chats) per day (optional if pages_messaging is unavailable)
   try {
     let convUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/conversations?${new URLSearchParams({
-      fields: 'id,updated_time,participants{id,name},senders{id,name},snippet',
-      limit: '100',
+      fields:
+        'id,updated_time,participants{id,name},senders{id,name},messages.limit(3){from{id,name},message},snippet',
+      limit: '50',
       access_token: pageAccessToken,
     }).toString()}`;
 
     let convPages = 0;
-    while (convUrl && convPages < 8) {
-      const resp = await fetch(convUrl);
-      const body = (await resp.json()) as GraphConversationsResponse;
-      if (!resp.ok || body.error) {
+    while (convUrl && convPages < 5 && Date.now() < deadlineMs) {
+      const convRes: { ok: boolean; body: GraphConversationsResponse } =
+        await fetchGraphJson<GraphConversationsResponse>(convUrl);
+      const body: GraphConversationsResponse = convRes.body;
+      if (!convRes.ok || body.error) {
         throw new Error(body.error?.message || 'មិនអាចទាញទិន្នន័យ Chat ពី Facebook Page បានទេ');
       }
 
@@ -254,13 +276,23 @@ export async function fetchDailyPageMetrics(
           chatCounts.set(dateKey, (chatCounts.get(dateKey) ?? 0) + 1);
           const participants = conv.participants?.data ?? [];
           const senders = conv.senders?.data ?? [];
+          const msgSenders = (conv.messages?.data ?? [])
+            .map((m) => m.from)
+            .filter((f): f is { id?: string; name?: string } => Boolean(f));
           const visitor =
             participants.find((p) => p.id && p.id !== fbPageId && Boolean(p.name?.trim())) ??
             senders.find((s) => s.id && s.id !== fbPageId && Boolean(s.name?.trim())) ??
+            msgSenders.find((m) => m.id && m.id !== fbPageId && Boolean(m.name?.trim())) ??
             participants.find((p) => p.id && p.id !== fbPageId) ??
             senders.find((s) => s.id && s.id !== fbPageId) ??
+            msgSenders.find((m) => m.id && m.id !== fbPageId) ??
             participants[0] ??
-            senders[0];
+            senders[0] ??
+            msgSenders[0];
+          const latestMsgText =
+            (conv.snippet || '').trim() ||
+            (conv.messages?.data?.find((m) => m.from?.id !== fbPageId)?.message || '').trim() ||
+            (conv.messages?.data?.[0]?.message || '').trim();
           const externalId = sanitizeSafeExternalId(`chat_${conv.id || `${dateKey}_${convPages}`}`);
           if (!seenExternalIds.has(externalId)) {
             seenExternalIds.add(externalId);
@@ -270,7 +302,7 @@ export async function fetchDailyPageMetrics(
               externalId,
               actorId: sanitizeActorId(visitor?.id),
               actorName: (visitor?.name || '').trim().slice(0, 120) || 'អតិថិជន Messenger',
-              message: (conv.snippet || '').trim().slice(0, 300),
+              message: latestMsgText.slice(0, 300),
               date: dateKey,
               occurredAt: conv.updated_time.slice(0, 40),
               permalinkUrl: '',
@@ -297,7 +329,7 @@ export async function fetchDailyPageMetrics(
   try {
     let feedUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/feed?${new URLSearchParams({
       fields:
-        'id,created_time,permalink_url,comments.limit(100){id,created_time,from{id,name},message,permalink_url,comments.limit(50){id,created_time,from{id,name},message,permalink_url}}',
+        'id,created_time,permalink_url,comments.order(reverse_chronological).limit(100){id,created_time,from{id,name},message,permalink_url,comments.order(reverse_chronological).limit(50){id,created_time,from{id,name},message,permalink_url}}',
       limit: '25',
       access_token: pageAccessToken,
     }).toString()}`;
@@ -335,10 +367,11 @@ export async function fetchDailyPageMetrics(
     };
 
     let feedPages = 0;
-    while (feedUrl && feedPages < 8) {
-      const resp = await fetch(feedUrl);
-      const body = (await resp.json()) as GraphFeedResponse;
-      if (!resp.ok || body.error) {
+    while (feedUrl && feedPages < 4 && Date.now() < deadlineMs) {
+      const feedRes: { ok: boolean; body: GraphFeedResponse } =
+        await fetchGraphJson<GraphFeedResponse>(feedUrl);
+      const body: GraphFeedResponse = feedRes.body;
+      if (!feedRes.ok || body.error) {
         throw new Error(body.error?.message || 'មិនអាចទាញទិន្នន័យ Comment ពី Facebook Page បានទេ');
       }
 
@@ -351,18 +384,26 @@ export async function fetchDailyPageMetrics(
 
         let nextCommentUrl = post.comments?.paging?.next;
         let commentPages = 0;
-        while (nextCommentUrl && isTrustedGraphNextUrl(nextCommentUrl) && commentPages < 4) {
-          const cResp = await fetch(nextCommentUrl);
-          if (!cResp.ok) break;
-          const cBody = (await cResp.json()) as {
-            data?: GraphCommentNode[];
-            paging?: { next?: string };
-          };
-          for (const comment of cBody.data ?? []) {
-            recordComment(comment, postPermalink);
+        while (
+          nextCommentUrl &&
+          isTrustedGraphNextUrl(nextCommentUrl) &&
+          commentPages < 2 &&
+          Date.now() < deadlineMs
+        ) {
+          try {
+            const { ok: cOk, body: cBody } = await fetchGraphJson<{
+              data?: GraphCommentNode[];
+              paging?: { next?: string };
+            }>(nextCommentUrl, 6000);
+            if (!cOk) break;
+            for (const comment of cBody.data ?? []) {
+              recordComment(comment, postPermalink);
+            }
+            nextCommentUrl = cBody.paging?.next;
+            commentPages += 1;
+          } catch {
+            break;
           }
-          nextCommentUrl = cBody.paging?.next;
-          commentPages += 1;
         }
       }
 

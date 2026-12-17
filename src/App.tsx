@@ -63,7 +63,7 @@ import type {
 type ActiveTab = 'overview' | 'reports' | 'interactions' | 'pages';
 
 const AUTO_SYNC_TTL_MS = 15 * 60 * 1000;
-const LIVE_SYNC_INTERVAL_MS = 60 * 1000;
+const LIVE_SYNC_INTERVAL_MS = 30 * 1000;
 const LIVE_SYNC_STORAGE_KEY = 'pagepulse_live_sync_enabled';
 
 function getDeletedInteractionsStorageKey(uid: string): string {
@@ -407,7 +407,13 @@ function WorkspaceShell() {
     [uid, fbStatus?.connected, pagesLoaded, reportsLoaded, interactionsLoaded, runSyncForPages],
   );
 
-  // Automatic initial sync + Live Sync every 60 seconds while active tab is visible
+  const autoSyncPagesKey = pages
+    .filter((p) => p.isActive && Boolean(p.fbPageId) && p.autoSyncEnabled)
+    .map((p) => `${p.id}:${p.fbPageId}`)
+    .sort()
+    .join(',');
+
+  // Automatic initial sync + Live Sync every 30 seconds while active tab is visible
   useEffect(() => {
     if (!uid || !fbStatus?.connected || !pagesLoaded || !reportsLoaded || !interactionsLoaded) {
       return;
@@ -497,7 +503,7 @@ function WorkspaceShell() {
     pagesLoaded,
     reportsLoaded,
     interactionsLoaded,
-    pages,
+    autoSyncPagesKey,
     runSyncForPages,
   ]);
 

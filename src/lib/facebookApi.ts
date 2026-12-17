@@ -44,24 +44,36 @@ export function isTrustedOAuthOrigin(origin: string): boolean {
   return origin === window.location.origin;
 }
 
+async function safeReadJson<T>(resp: Response, fallbackError: string): Promise<T> {
+  const contentType = resp.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(fallbackError);
+  }
+  try {
+    return (await resp.json()) as T;
+  } catch {
+    throw new Error(fallbackError);
+  }
+}
+
 export async function getFacebookAuthStatus(): Promise<FacebookAuthStatus> {
   const resp = await fetch('/api/auth/status', { credentials: 'include' });
-  const contentType = resp.headers.get('content-type') || '';
-  if (!resp.ok || !contentType.includes('application/json')) {
-    throw new Error(
-      'មិនអាចភ្ជាប់ទៅកាន់ Backend API (/api/auth/status) បានទេ។ សូមប្រាកដថាអ្នកបាន Deploy ជាមួយ Serverless API (/api/index) ឬបើកកម្មវិធីលើ AI Studio URL។',
-    );
+  const body = await safeReadJson<FacebookAuthStatus>(
+    resp,
+    'មិនអាចភ្ជាប់ទៅកាន់ Backend API (/api/auth/status) បានទេ។ សូមប្រាកដថាអ្នកបាន Deploy ជាមួយ Serverless API (/api/index) ឬបើកកម្មវិធីលើ AI Studio URL។',
+  );
+  if (!resp.ok) {
+    throw new Error('មិនអាចពិនិត្យស្ថានភាពភ្ជាប់ Facebook បានទេ។');
   }
-  return (await resp.json()) as FacebookAuthStatus;
+  return body;
 }
 
 export async function getFacebookAuthUrl(): Promise<string> {
   const resp = await fetch('/api/auth/url', { credentials: 'include' });
-  const contentType = resp.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    throw new Error('Backend API (/api/auth/url) មិនឆ្លើយតបជាទម្រង់ JSON ទេ។');
-  }
-  const body = (await resp.json()) as { url?: string; error?: string };
+  const body = await safeReadJson<{ url?: string; error?: string }>(
+    resp,
+    'Backend API (/api/auth/url) មិនឆ្លើយតបជាទម្រង់ JSON ទេ។',
+  );
   if (!resp.ok || !body.url) {
     throw new Error(body.error || 'មិនអាចបង្កើតតំណភ្ជាប់ Facebook OAuth បានទេ។');
   }
@@ -80,7 +92,10 @@ export async function disconnectFacebook(): Promise<void> {
 
 export async function fetchManagedFacebookPages(): Promise<ManagedFacebookPage[]> {
   const resp = await fetch('/api/facebook/pages', { credentials: 'include' });
-  const body = (await resp.json()) as { pages?: ManagedFacebookPage[]; error?: string };
+  const body = await safeReadJson<{ pages?: ManagedFacebookPage[]; error?: string }>(
+    resp,
+    'ម៉ាស៊ីនមេកំពុងរៀបចំ ឬឆ្លើយតបយឺតបន្តិច (/api/facebook/pages)។ សូមព្យាយាមម្ដងទៀត។',
+  );
   if (!resp.ok) {
     throw new Error(body.error || 'មិនអាចទាញបញ្ជី Page Facebook បានទេ។');
   }
@@ -103,7 +118,10 @@ export async function syncFacebookPages(
       registerAutoSync,
     }),
   });
-  const body = (await resp.json()) as SyncResponse & { error?: string };
+  const body = await safeReadJson<SyncResponse & { error?: string }>(
+    resp,
+    'ម៉ាស៊ីនមេកំពុងរៀបចំ ឬឆ្លើយតបយឺតបន្តិច (/api/facebook/sync)។ សូមព្យាយាមម្ដងទៀត។',
+  );
   if (!resp.ok) {
     throw new Error(body.error || 'មិនអាចទាញទិន្នន័យពី Facebook Page បានទេ។');
   }
