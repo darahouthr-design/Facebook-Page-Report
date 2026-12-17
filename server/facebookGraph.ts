@@ -124,40 +124,55 @@ export async function exchangeForLongLivedToken(
   return data.access_token || shortToken;
 }
 
-export async function fetchManagedPages(
+async function collectPaginatedPages(
+  initialUrl: string,
   userAccessToken: string,
-): Promise<ManagedFacebookPageSecret[]> {
-  const list: ManagedFacebookPageSecret[] = [];
-  const seenIds = new Set<string>();
-  let nextUrl: string | null = `${GRAPH_BASE}/me/accounts?${new URLSearchParams({
-    fields: 'id,name,category,link,access_token',
-    limit: '100',
-    access_token: userAccessToken,
-  }).toString()}`;
-
+  seenIds: Set<string>,
+  list: ManagedFacebookPageSecret[],
+  throwOnError: boolean,
+  maxLoops = 10,
+): Promise<void> {
+  let nextUrl: string | null = initialUrl;
   let pageLoops = 0;
-  while (nextUrl && pageLoops < 10) {
+
+  while (nextUrl && pageLoops < maxLoops) {
     const accountsRes: { ok: boolean; body: GraphAccountsResponse & { paging?: { next?: string } } } =
-      await fetchGraphJson<GraphAccountsResponse & { paging?: { next?: string } }>(nextUrl, 10000);
+      await fetchGraphJson<GraphAccountsResponse & { paging?: { next?: string } }>(nextUrl, 8000);
     const data = accountsRes.body;
     if (!accountsRes.ok || data.error) {
-      throw new Error(data.error?.message || 'មិនអាចទាញបញ្ជី Page Facebook បានទេ');
+      if (throwOnError) {
+        throw new Error(data.error?.message || 'មិនអាចទាញបញ្ជី Page Facebook បានទេ');
+      }
+      return;
     }
 
     for (const item of data.data ?? []) {
-      if (
-        item.id &&
-        NUMERIC_ID_REGEX.test(item.id) &&
-        item.access_token &&
-        !seenIds.has(item.id)
-      ) {
+      if (!item.id || !NUMERIC_ID_REGEX.test(item.id) || seenIds.has(item.id)) {
+        continue;
+      }
+      let pageToken = item.access_token;
+      if (!pageToken) {
+        try {
+          const tokenUrl = `${GRAPH_BASE}/${encodeURIComponent(item.id)}?${new URLSearchParams({
+            fields: 'access_token',
+            access_token: userAccessToken,
+          }).toString()}`;
+          const singleRes = await fetchGraphJson<{ access_token?: string }>(tokenUrl, 4000);
+          if (singleRes.ok && singleRes.body.access_token) {
+            pageToken = singleRes.body.access_token;
+          }
+        } catch {
+          // Ignore single-page token lookup failure
+        }
+      }
+      if (pageToken) {
         seenIds.add(item.id);
         list.push({
           id: item.id,
           name: item.name || 'Facebook Page',
           category: item.category || 'អាជីវកម្មទូទៅ',
           link: item.link || `https://facebook.com/${item.id}`,
-          pageAccessToken: item.access_token,
+          pageAccessToken: pageToken,
         });
       }
     }
@@ -166,6 +181,75 @@ export async function fetchManagedPages(
       data.paging?.next && isTrustedGraphNextUrl(data.paging.next) ? data.paging.next : null;
     pageLoops += 1;
   }
+}
+
+export async function fetchManagedPages(
+  userAccessToken: string,
+): Promise<ManagedFacebookPageSecret[]> {
+  const list: ManagedFacebookPageSecret[] = [];
+  const seenIds = new Set<string>();
+  const fields = 'id,name,category,link,access_token';
+
+  const accountsUrl = `${GRAPH_BASE}/me/accounts?${new URLSearchParams({
+    fields,
+    limit: '100',
+    access_token: userAccessToken,
+  }).toString()}`;
+
+  await collectPaginatedPages(accountsUrl, userAccessToken, seenIds, list, true, 10);
+
+  // Best-effort supplemental endpoints for Meta Business Suite / Business Portfolio pages
+  const assignedUrl = `${GRAPH_BASE}/me/assigned_pages?${new URLSearchParams({
+    fields,
+    limit: '100',
+    access_token: userAccessToken,
+  }).toString()}`;
+
+  const businessesUrl = `${GRAPH_BASE}/me/businesses?${new URLSearchParams({
+    fields: 'id',
+    limit: '25',
+    access_token: userAccessToken,
+  }).toString()}`;
+
+  await Promise.allSettled([
+    collectPaginatedPages(assignedUrl, userAccessToken, seenIds, list, false, 5),
+    (async () => {
+      const bizRes = await fetchGraphJson<{ data?: Array<{ id?: string }> }>(businessesUrl, 5000);
+      if (!bizRes.ok || !Array.isArray(bizRes.body.data)) return;
+      const bizIds = bizRes.body.data
+        .map((b) => b.id)
+        .filter((id): id is string => Boolean(id && NUMERIC_ID_REGEX.test(id)))
+        .slice(0, 10);
+      await Promise.allSettled(
+        bizIds.flatMap((bizId) => [
+          collectPaginatedPages(
+            `${GRAPH_BASE}/${encodeURIComponent(bizId)}/owned_pages?${new URLSearchParams({
+              fields,
+              limit: '100',
+              access_token: userAccessToken,
+            }).toString()}`,
+            userAccessToken,
+            seenIds,
+            list,
+            false,
+            3,
+          ),
+          collectPaginatedPages(
+            `${GRAPH_BASE}/${encodeURIComponent(bizId)}/client_pages?${new URLSearchParams({
+              fields,
+              limit: '100',
+              access_token: userAccessToken,
+            }).toString()}`,
+            userAccessToken,
+            seenIds,
+            list,
+            false,
+            3,
+          ),
+        ]),
+      );
+    })(),
+  ]);
 
   return list;
 }

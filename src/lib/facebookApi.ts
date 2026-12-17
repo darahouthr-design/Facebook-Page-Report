@@ -69,8 +69,11 @@ export async function getFacebookAuthStatus(): Promise<FacebookAuthStatus> {
   return body;
 }
 
-export async function getFacebookAuthUrl(): Promise<string> {
-  const resp = await fetch('/api/auth/url', { credentials: 'include' });
+export async function getFacebookAuthUrl(options?: {
+  includeBusiness?: boolean;
+}): Promise<string> {
+  const qs = options?.includeBusiness ? '?includeBusiness=1' : '';
+  const resp = await fetch(`/api/auth/url${qs}`, { credentials: 'include' });
   const body = await safeReadJson<{ url?: string; error?: string }>(
     resp,
     'Backend API (/api/auth/url) មិនឆ្លើយតបជាទម្រង់ JSON ទេ។',

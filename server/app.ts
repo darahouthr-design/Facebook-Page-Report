@@ -95,10 +95,20 @@ export function createApiApp() {
       maxAge: 10 * 60 * 1000,
     });
 
+    const includeBusiness = req.query['includeBusiness'] === '1';
+    const scopeList = scopes
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (includeBusiness && !scopeList.includes('business_management')) {
+      scopeList.push('business_management');
+    }
+
     const params = new URLSearchParams({
       client_id: appId,
       redirect_uri: getRedirectUri('/auth/callback', req),
       response_type: 'code',
+      auth_type: 'rerequest',
       state,
     });
 
@@ -106,7 +116,7 @@ export function createApiApp() {
       params.set('config_id', configId);
       params.set('override_default_response_type', 'true');
     } else {
-      params.set('scope', scopes);
+      params.set('scope', scopeList.join(','));
     }
 
     res.json({ url: `${FACEBOOK_AUTHORIZE_URL}?${params.toString()}` });

@@ -48,6 +48,7 @@ export function FacebookConnectPanel({
   const [importingId, setImportingId] = useState<string | null>(null);
   const [importingAll, setImportingAll] = useState(false);
   const [refreshingList, setRefreshingList] = useState(false);
+  const [includeBusiness, setIncludeBusiness] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
@@ -91,11 +92,11 @@ export function FacebookConnectPanel({
     };
   }, [onRefreshStatus]);
 
-  const handleConnect = async () => {
+  const handleConnect = async (withBusiness = includeBusiness) => {
     setError(null);
     setConnecting(true);
     try {
-      const url = await getFacebookAuthUrl();
+      const url = await getFacebookAuthUrl({ includeBusiness: withBusiness });
       const popup = window.open(url, 'oauth_popup', 'width=600,height=700');
       if (!popup) {
         setConnecting(false);
@@ -212,8 +213,18 @@ export function FacebookConnectPanel({
             </button>
             <button
               type="button"
+              onClick={() => void handleConnect()}
+              disabled={syncing || connecting}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+              title="បើកផ្ទាំង Facebook ម្ដងទៀតដើម្បីធីក Page ដែលបាត់"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>{connecting ? 'កំពុងបើក...' : 'ជ្រើសរើស Page ម្ដងទៀត'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void onDisconnect()}
-              disabled={syncing}
+              disabled={syncing || connecting}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
             >
               <Unlink className="w-3.5 h-3.5" />
@@ -238,6 +249,24 @@ export function FacebookConnectPanel({
           </button>
         )}
       </div>
+
+      {status?.configured && (
+        <label className="inline-flex items-center gap-2 text-xs text-slate-600 select-none cursor-pointer">
+          <input
+            type="checkbox"
+            checked={includeBusiness}
+            onChange={(e) => setIncludeBusiness(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+          />
+          <span>
+            រួមបញ្ចូលផេកក្នុង <strong>Meta Business Portfolio</strong> (ត្រូវការសិទ្ធិ{' '}
+            <code className="font-mono text-[11px] bg-slate-100 px-1 py-0.5 rounded">
+              business_management
+            </code>{' '}
+            ក្នុង Meta App)
+          </span>
+        </label>
+      )}
 
       {(error || statusError) && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -456,7 +485,16 @@ export function FacebookConnectPanel({
           )}
 
           <p className="text-[11px] text-slate-500 leading-relaxed">
-            បើបាត់ឈ្មោះ Page ណាមួយពីបញ្ជីខាងលើ សូមចុច <strong>ផ្ដាច់ Facebook → ភ្ជាប់ម្ដងទៀត</strong> ហើយជ្រើសរើស <strong>«Opt in to all current and future Pages»</strong> (ធីក Page ទាំងអស់) និងត្រូវប្រាកដថាគណនីអ្នកមានសិទ្ធិ Full Control លើ Page ទាំងនោះក្នុង Meta Business។
+            បើបាត់ឈ្មោះ Page ណាមួយពីបញ្ជីខាងលើ សូមចុច <strong>«ជ្រើសរើស Page ម្ដងទៀត»</strong> ហើយជ្រើសរើស <strong>«Opt in to all current and future Pages»</strong> (ធីក Page ទាំងអស់)។ ប្រសិនបើ Page ស្ថិតក្នុង <strong>Meta Business Portfolio</strong> សូមធីកជម្រើស <code className="font-mono text-[10px] bg-slate-100 px-1 rounded">business_management</code> ខាងលើ រួចចុចជ្រើសរើស Page ម្ដងទៀត ឬពិនិត្យនៅក្នុង{' '}
+            <a
+              href="https://www.facebook.com/settings?tab=business_tools"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-blue-600 hover:underline font-medium"
+            >
+              Facebook Business Integrations
+            </a>
+            ។
           </p>
         </div>
       )}
