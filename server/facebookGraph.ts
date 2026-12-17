@@ -127,29 +127,46 @@ export async function exchangeForLongLivedToken(
 export async function fetchManagedPages(
   userAccessToken: string,
 ): Promise<ManagedFacebookPageSecret[]> {
-  const params = new URLSearchParams({
+  const list: ManagedFacebookPageSecret[] = [];
+  const seenIds = new Set<string>();
+  let nextUrl: string | null = `${GRAPH_BASE}/me/accounts?${new URLSearchParams({
     fields: 'id,name,category,link,access_token',
     limit: '100',
     access_token: userAccessToken,
-  });
-  const resp = await fetch(`${GRAPH_BASE}/me/accounts?${params.toString()}`);
-  const data = (await resp.json()) as GraphAccountsResponse;
-  if (!resp.ok || data.error) {
-    throw new Error(data.error?.message || 'មិនអាចទាញបញ្ជី Page Facebook បានទេ');
+  }).toString()}`;
+
+  let pageLoops = 0;
+  while (nextUrl && pageLoops < 10) {
+    const accountsRes: { ok: boolean; body: GraphAccountsResponse & { paging?: { next?: string } } } =
+      await fetchGraphJson<GraphAccountsResponse & { paging?: { next?: string } }>(nextUrl, 10000);
+    const data = accountsRes.body;
+    if (!accountsRes.ok || data.error) {
+      throw new Error(data.error?.message || 'មិនអាចទាញបញ្ជី Page Facebook បានទេ');
+    }
+
+    for (const item of data.data ?? []) {
+      if (
+        item.id &&
+        NUMERIC_ID_REGEX.test(item.id) &&
+        item.access_token &&
+        !seenIds.has(item.id)
+      ) {
+        seenIds.add(item.id);
+        list.push({
+          id: item.id,
+          name: item.name || 'Facebook Page',
+          category: item.category || 'អាជីវកម្មទូទៅ',
+          link: item.link || `https://facebook.com/${item.id}`,
+          pageAccessToken: item.access_token,
+        });
+      }
+    }
+
+    nextUrl =
+      data.paging?.next && isTrustedGraphNextUrl(data.paging.next) ? data.paging.next : null;
+    pageLoops += 1;
   }
 
-  const list: ManagedFacebookPageSecret[] = [];
-  for (const item of data.data ?? []) {
-    if (item.id && NUMERIC_ID_REGEX.test(item.id) && item.access_token) {
-      list.push({
-        id: item.id,
-        name: item.name || 'Facebook Page',
-        category: item.category || 'អាជីវកម្មទូទៅ',
-        link: item.link || `https://facebook.com/${item.id}`,
-        pageAccessToken: item.access_token,
-      });
-    }
-  }
   return list;
 }
 

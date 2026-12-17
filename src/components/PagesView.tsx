@@ -25,6 +25,7 @@ interface PagesViewProps {
   onRefreshFbStatus: () => Promise<void>;
   onDisconnectFb: () => Promise<void>;
   onImportFbPage: (fbPage: ManagedFacebookPage) => Promise<void>;
+  onImportAllFbPages: () => Promise<void>;
   onSyncNow: (days: number) => Promise<void>;
   onToggleAutoSync: (page: FacebookPage) => Promise<void>;
   onOpenNewPage: () => void;
@@ -47,6 +48,7 @@ export function PagesView({
   onRefreshFbStatus,
   onDisconnectFb,
   onImportFbPage,
+  onImportAllFbPages,
   onSyncNow,
   onToggleAutoSync,
   onOpenNewPage,
@@ -80,6 +82,7 @@ export function PagesView({
         onRefreshStatus={onRefreshFbStatus}
         onDisconnect={onDisconnectFb}
         onImportFacebookPage={onImportFbPage}
+        onImportAllFacebookPages={onImportAllFbPages}
         onSyncNow={onSyncNow}
         onToggleAutoSync={onToggleAutoSync}
       />

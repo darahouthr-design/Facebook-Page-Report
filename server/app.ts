@@ -262,7 +262,7 @@ export function createApiApp() {
 
     const requestedPageIds = body.fbPageIds
       .filter((id): id is string => typeof id === 'string' && NUMERIC_ID_REGEX.test(id))
-      .slice(0, 20);
+      .slice(0, 50);
 
     const requestedDates = body.dates
       .filter((d): d is string => typeof d === 'string' && DATE_REGEX.test(d))
@@ -302,40 +302,46 @@ export function createApiApp() {
     const errors: Array<{ fbPageId: string; message: string }> = [];
     const syncedAt = new Date().toISOString();
 
-    for (const fbPageId of requestedPageIds) {
-      const pageSecret = session.pages.get(fbPageId);
-      if (!pageSecret) {
-        errors.push({
-          fbPageId,
-          message: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។',
-        });
-        continue;
-      }
+    const CONCURRENCY = 3;
+    for (let i = 0; i < requestedPageIds.length; i += CONCURRENCY) {
+      const batchIds = requestedPageIds.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        batchIds.map(async (fbPageId) => {
+          const pageSecret = session.pages.get(fbPageId);
+          if (!pageSecret) {
+            errors.push({
+              fbPageId,
+              message: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។',
+            });
+            return;
+          }
 
-      try {
-        const { metrics: pageMetrics, interactions: pageInteractions } =
-          await fetchDailyPageMetrics(
-            fbPageId,
-            pageSecret.pageAccessToken,
-            requestedDates,
-            tzOffsetMinutes,
-          );
-        for (const m of pageMetrics) {
-          results.push(m);
-          session.cachedMetrics.set(`${fbPageId}_${m.date}`, {
-            ...m,
-            syncedAt,
-          });
-        }
-        for (const item of pageInteractions) {
-          interactions.push(item);
-        }
-      } catch (err) {
-        errors.push({
-          fbPageId,
-          message: err instanceof Error ? err.message : 'បរាជ័យក្នុងការទាញទិន្នន័យពី Facebook',
-        });
-      }
+          try {
+            const { metrics: pageMetrics, interactions: pageInteractions } =
+              await fetchDailyPageMetrics(
+                fbPageId,
+                pageSecret.pageAccessToken,
+                requestedDates,
+                tzOffsetMinutes,
+              );
+            for (const m of pageMetrics) {
+              results.push(m);
+              session.cachedMetrics.set(`${fbPageId}_${m.date}`, {
+                ...m,
+                syncedAt,
+              });
+            }
+            for (const item of pageInteractions) {
+              interactions.push(item);
+            }
+          } catch (err) {
+            errors.push({
+              fbPageId,
+              message: err instanceof Error ? err.message : 'បរាជ័យក្នុងការទាញទិន្នន័យពី Facebook',
+            });
+          }
+        }),
+      );
     }
 
     res.json({ results, interactions, errors, syncedAt });

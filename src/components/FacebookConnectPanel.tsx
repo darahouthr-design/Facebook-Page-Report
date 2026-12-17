@@ -25,6 +25,7 @@ interface FacebookConnectPanelProps {
   onRefreshStatus: () => Promise<void>;
   onDisconnect: () => Promise<void>;
   onImportFacebookPage: (fbPage: ManagedFacebookPage) => Promise<void>;
+  onImportAllFacebookPages: () => Promise<void>;
   onSyncNow: (days: number) => Promise<void>;
   onToggleAutoSync: (page: FacebookPage) => Promise<void>;
 }
@@ -39,11 +40,14 @@ export function FacebookConnectPanel({
   onRefreshStatus,
   onDisconnect,
   onImportFacebookPage,
+  onImportAllFacebookPages,
   onSyncNow,
   onToggleAutoSync,
 }: FacebookConnectPanelProps) {
   const [connecting, setConnecting] = useState(false);
   const [importingId, setImportingId] = useState<string | null>(null);
+  const [importingAll, setImportingAll] = useState(false);
+  const [refreshingList, setRefreshingList] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
@@ -148,6 +152,32 @@ export function FacebookConnectPanel({
       linkedByFbId.set(p.fbPageId, p);
     }
   }
+  const unlinkedPages = managedPages.filter((p) => !linkedByFbId.has(p.id));
+
+  const handleImportAll = async () => {
+    if (unlinkedPages.length === 0) return;
+    setImportingAll(true);
+    setError(null);
+    try {
+      await onImportAllFacebookPages();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'មិនអាចនាំចូល Page Facebook ទាំងអស់បានទេ។',
+      );
+    } finally {
+      setImportingAll(false);
+    }
+  };
+
+  const handleRefreshManagedList = async () => {
+    setRefreshingList(true);
+    setError(null);
+    try {
+      await onRefreshStatus();
+    } finally {
+      setRefreshingList(false);
+    }
+  };
 
   return (
     <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -329,14 +359,40 @@ export function FacebookConnectPanel({
 
       {status?.connected && (
         <div className="border-t border-slate-100 pt-4 space-y-3">
-          <div className="flex items-center justify-between text-xs text-slate-600">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <div className="flex items-center gap-2 text-emerald-700 font-medium">
               <CheckCircle2 className="w-4 h-4" />
               <span>បានភ្ជាប់គណនី Facebook រួចរាល់</span>
             </div>
-            <span className="font-mono tabular-nums text-slate-500">
-              Page ដែលអាចទាញបាន: {managedPages.length}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono tabular-nums text-slate-500">
+                Page ដែលអាចទាញបាន: {managedPages.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleRefreshManagedList()}
+                disabled={refreshingList || syncing}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3 h-3 ${refreshingList ? 'animate-spin' : ''}`} />
+                <span>ផ្ទុកបញ្ជី Page ឡើងវិញ</span>
+              </button>
+              {unlinkedPages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleImportAll()}
+                  disabled={importingAll || syncing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Link2 className="w-3 h-3" />
+                  <span>
+                    {importingAll
+                      ? 'កំពុងនាំចូលទាំងអស់...'
+                      : `នាំចូល & បើក Auto-Sync ទាំងអស់ (${unlinkedPages.length})`}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
 
           {managedPages.length === 0 ? (
@@ -384,8 +440,8 @@ export function FacebookConnectPanel({
                       <button
                         type="button"
                         onClick={() => void handleImport(fbPage)}
-                        disabled={importingId === fbPage.id}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+                        disabled={importingId === fbPage.id || importingAll}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
                       >
                         <Link2 className="w-3.5 h-3.5" />
                         <span>
@@ -398,6 +454,10 @@ export function FacebookConnectPanel({
               })}
             </div>
           )}
+
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            បើបាត់ឈ្មោះ Page ណាមួយពីបញ្ជីខាងលើ សូមចុច <strong>ផ្ដាច់ Facebook → ភ្ជាប់ម្ដងទៀត</strong> ហើយជ្រើសរើស <strong>«Opt in to all current and future Pages»</strong> (ធីក Page ទាំងអស់) និងត្រូវប្រាកដថាគណនីអ្នកមានសិទ្ធិ Full Control លើ Page ទាំងនោះក្នុង Meta Business។
+          </p>
         </div>
       )}
     </section>
