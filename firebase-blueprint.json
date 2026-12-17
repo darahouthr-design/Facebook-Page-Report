@@ -236,6 +236,37 @@
           "maxLength": 300,
           "description": "Optional Facebook post permalink URL."
         },
+        "responderId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional Facebook ID of the person or Page that replied."
+        },
+        "responderName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional display name of the person or Page that replied to this comment or chat."
+        },
+        "replyMessage": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional latest reply text sent by the responder."
+        },
+        "repliedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Optional ISO timestamp of the latest reply."
+        },
+        "replyToName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional name of the original commenter when this record is a nested reply."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

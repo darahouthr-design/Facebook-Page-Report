@@ -89,6 +89,11 @@ export interface PageInteraction {
   date: string;
   occurredAt: string;
   permalinkUrl: string;
+  responderId: string;
+  responderName: string;
+  replyMessage: string;
+  repliedAt: string;
+  replyToName: string;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }

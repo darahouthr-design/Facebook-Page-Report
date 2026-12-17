@@ -13,12 +13,17 @@ import {
 import { exportInteractionsToCsv } from '../lib/csvExport';
 import {
   formatDisplayDate,
-  formatDisplayDateTime,
   formatNumber,
   getDateRangeBounds,
   getDaysCountForRange,
   type DateRangeKey,
 } from '../lib/dateUtils';
+import {
+  computeResponseOverviewStats,
+  evaluateResponse,
+  formatExactDateTime,
+  type ResponseTier,
+} from '../lib/responseTime';
 import type { FacebookPage, PageInteraction } from '../types/report';
 
 interface PageInteractionsModalProps {
@@ -43,7 +48,7 @@ const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
   { key: 'month', label: 'ខែនេះ' },
 ];
 
-type TypeFilter = 'all' | 'comment' | 'chat';
+type TypeFilter = 'all' | 'comment' | 'chat' | 'replied' | 'fast' | 'slow' | 'missed';
 type ViewMode = 'timeline' | 'people';
 
 interface PersonSummary {
@@ -53,10 +58,22 @@ interface PersonSummary {
   chatCount: number;
   totalCount: number;
   latestMessage: string;
+  latestResponderName: string;
+  latestReplyToName: string;
   latestOccurredAt: string;
   latestDate: string;
   latestPermalink: string;
+  latestItem: PageInteraction;
   items: PageInteraction[];
+}
+
+function getTierTextClass(tier: ResponseTier): string {
+  if (tier === 'fast') return 'text-emerald-700';
+  if (tier === 'moderate') return 'text-sky-700';
+  if (tier === 'slow') return 'text-amber-700';
+  if (tier === 'missed') return 'text-red-700';
+  if (tier === 'self_reply') return 'text-indigo-700';
+  return 'text-slate-500';
 }
 
 export function PageInteractionsModal({
@@ -77,6 +94,12 @@ export function PageInteractionsModal({
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
   const [searchQuery, setSearchQuery] = useState('');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     setSpecificDate(focusDate ?? null);
@@ -99,21 +122,35 @@ export function PageInteractionsModal({
     });
   }, [interactions, page, specificDate, start, end]);
 
+  const responseStats = useMemo(
+    () => computeResponseOverviewStats(pageInteractionsInRange, nowMs),
+    [pageInteractionsInRange, nowMs],
+  );
+
   const filteredInteractions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return pageInteractionsInRange.filter((item) => {
-      if (typeFilter !== 'all' && item.interactionType !== typeFilter) return false;
+      if (typeFilter === 'replied') {
+        if (!item.responderName && !item.replyToName) return false;
+      } else if (typeFilter === 'fast' || typeFilter === 'slow' || typeFilter === 'missed') {
+        const ev = evaluateResponse(item, nowMs);
+        if (!ev.isIncomingInquiry || ev.tier !== typeFilter) return false;
+      } else if (typeFilter !== 'all' && item.interactionType !== typeFilter) {
+        return false;
+      }
       if (q) {
-        const hay = `${item.actorName} ${item.message} ${item.date}`.toLowerCase();
+        const hay =
+          `${item.actorName} ${item.responderName} ${item.replyToName} ${item.message} ${item.replyMessage} ${item.date}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [pageInteractionsInRange, typeFilter, searchQuery]);
+  }, [pageInteractionsInRange, typeFilter, searchQuery, nowMs]);
 
   const stats = useMemo(() => {
     let comments = 0;
     let chats = 0;
+    let replied = 0;
     const uniqueActors = new Set<string>();
     for (const item of pageInteractionsInRange) {
       if (item.interactionType === 'chat') {
@@ -121,14 +158,21 @@ export function PageInteractionsModal({
       } else {
         comments += 1;
       }
+      if (item.responderName || item.replyToName) {
+        replied += 1;
+      }
       uniqueActors.add(item.actorId || item.actorName);
     }
     return {
       comments,
       chats,
+      replied,
+      fast: responseStats.fastCount,
+      slow: responseStats.slowCount,
+      missed: responseStats.missedCount,
       uniquePeople: uniqueActors.size,
     };
-  }, [pageInteractionsInRange]);
+  }, [pageInteractionsInRange, responseStats]);
 
   const personSummaries = useMemo<PersonSummary[]>(() => {
     const map = new Map<string, PersonSummary>();
@@ -145,9 +189,12 @@ export function PageInteractionsModal({
           chatCount: item.interactionType === 'chat' ? 1 : 0,
           totalCount: 1,
           latestMessage: item.message,
+          latestResponderName: item.responderName || '',
+          latestReplyToName: item.replyToName || '',
           latestOccurredAt: item.occurredAt,
           latestDate: item.date,
           latestPermalink: item.permalinkUrl,
+          latestItem: item,
           items: [item],
         });
       } else {
@@ -160,8 +207,18 @@ export function PageInteractionsModal({
         if (timeVal > existingTimeVal) {
           existing.latestOccurredAt = item.occurredAt;
           existing.latestDate = item.date;
+          existing.latestItem = item;
           if (item.message) existing.latestMessage = item.message;
+          if (item.responderName) existing.latestResponderName = item.responderName;
+          if (item.replyToName) existing.latestReplyToName = item.replyToName;
           if (item.permalinkUrl) existing.latestPermalink = item.permalinkUrl;
+        } else {
+          if (!existing.latestResponderName && item.responderName) {
+            existing.latestResponderName = item.responderName;
+          }
+          if (!existing.latestReplyToName && item.replyToName) {
+            existing.latestReplyToName = item.replyToName;
+          }
         }
       }
     }
@@ -301,12 +358,16 @@ export function PageInteractionsModal({
                 />
               </div>
 
-              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
                 {(
                   [
                     { key: 'all', label: `ទាំងអស់ (${pageInteractionsInRange.length})` },
                     { key: 'comment', label: `អ្នក Comment (${stats.comments})` },
                     { key: 'chat', label: `អ្នក Chat (${stats.chats})` },
+                    { key: 'replied', label: `មានអ្នកឆ្លើយតប (${stats.replied})` },
+                    { key: 'fast', label: `Reply លឿន (${stats.fast})` },
+                    { key: 'slow', label: `Reply យឺត (${stats.slow})` },
+                    { key: 'missed', label: `មិន Reply (${stats.missed})` },
                   ] as const
                 ).map((t) => (
                   <button
@@ -401,63 +462,99 @@ export function PageInteractionsModal({
                     <th className="py-2.5 px-4 text-right">Comment</th>
                     <th className="py-2.5 px-4 text-right">Chat</th>
                     <th className="py-2.5 px-4 text-right">សរុប</th>
+                    <th className="py-2.5 px-4">អ្នកឆ្លើយតប & ល្បឿន</th>
                     <th className="py-2.5 px-4">សារចុងក្រោយ</th>
                     <th className="py-2.5 px-4">ពេលវេលា</th>
                     <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {personSummaries.map((person) => (
-                    <tr key={person.key} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-2.5 px-5 font-medium text-slate-900 whitespace-nowrap">
-                        {person.actorName}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
-                        {formatNumber(person.commentCount)}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700">
-                        {formatNumber(person.chatCount)}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
-                        {formatNumber(person.totalCount)}
-                      </td>
-                      <td
-                        className="py-2.5 px-4 text-xs text-slate-600 max-w-xs truncate"
-                        title={person.latestMessage}
-                      >
-                        {person.latestMessage || <span className="text-slate-400">—</span>}
-                      </td>
-                      <td className="py-2.5 px-4 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
-                        {formatDisplayDateTime(person.latestOccurredAt, person.latestDate)}
-                      </td>
-                      <td className="py-2.5 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          {person.latestPermalink && (
-                            <a
-                              href={person.latestPermalink}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
-                            >
-                              <span>មើល Post</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
+                  {personSummaries.map((person) => {
+                    const ev = evaluateResponse(person.latestItem, nowMs);
+                    return (
+                      <tr key={person.key} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-2.5 px-5 font-medium text-slate-900 whitespace-nowrap">
+                          {person.actorName}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
+                          {formatNumber(person.commentCount)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700">
+                          {formatNumber(person.chatCount)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
+                          {formatNumber(person.totalCount)}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                          {person.latestResponderName ? (
+                            <div>
+                              <div className="font-medium text-emerald-700">
+                                {person.latestResponderName}
+                                {ev.replyTimeFull && (
+                                  <span className="font-mono tabular-nums text-[11px] text-slate-500 font-normal ml-1.5">
+                                    ({ev.replyTimeFull})
+                                  </span>
+                                )}
+                              </div>
+                              {ev.durationLabel && (
+                                <div className={`text-[11px] mt-0.5 ${getTierTextClass(ev.tier)}`}>
+                                  {ev.statusLabel} · {ev.durationLabel}
+                                </div>
+                              )}
+                            </div>
+                          ) : person.latestReplyToName ? (
+                            <span className="text-indigo-700">
+                              ឆ្លើយតបទៅ {person.latestReplyToName}
+                            </span>
+                          ) : (
+                            <div>
+                              <div className={`font-medium ${getTierTextClass(ev.tier)}`}>
+                                {ev.statusLabel}
+                              </div>
+                              <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                                រង់ចាំ {ev.durationLabel}
+                              </div>
+                            </div>
                           )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onRequestDeleteAllInteractions(person.items, person.actorName)
-                            }
-                            className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
-                            aria-label={`លុបសកម្មភាពរបស់ ${person.actorName}`}
-                            title="លុប"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td
+                          className="py-2.5 px-4 text-xs text-slate-600 max-w-xs truncate"
+                          title={person.latestMessage}
+                        >
+                          {person.latestMessage || <span className="text-slate-400">—</span>}
+                        </td>
+                        <td className="py-2.5 px-4 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
+                          {formatExactDateTime(person.latestOccurredAt, person.latestDate)}
+                        </td>
+                        <td className="py-2.5 px-5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {person.latestPermalink && (
+                              <a
+                                href={person.latestPermalink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                              >
+                                <span>មើល Post</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onRequestDeleteAllInteractions(person.items, person.actorName)
+                              }
+                              className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
+                              aria-label={`លុបសកម្មភាពរបស់ ${person.actorName}`}
+                              title="លុប"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -466,64 +563,117 @@ export function PageInteractionsModal({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500 sticky top-0">
-                    <th className="py-2.5 px-5">ថ្ងៃ និងម៉ោង</th>
+                    <th className="py-2.5 px-5">ថ្ងៃ និងម៉ោងផ្ញើ</th>
                     <th className="py-2.5 px-4">ប្រភេទ</th>
                     <th className="py-2.5 px-4">ឈ្មោះអ្នកប្រើប្រាស់</th>
+                    <th className="py-2.5 px-4">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
+                    <th className="py-2.5 px-4">រយៈពេល & ល្បឿនឆ្លើយតប</th>
                     <th className="py-2.5 px-4">ខ្លឹមសារ Comment / Chat</th>
                     <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {filteredInteractions.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-2.5 px-5 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
-                        {formatDisplayDateTime(item.occurredAt, item.date)}
-                      </td>
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        {item.interactionType === 'chat' ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            Chat
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700">
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            Comment
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4 font-medium text-slate-900 whitespace-nowrap">
-                        {item.actorName}
-                      </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-600 max-w-sm truncate" title={item.message}>
-                        {item.message || <span className="text-slate-400">—</span>}
-                      </td>
-                      <td className="py-2.5 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          {item.permalinkUrl && (
-                            <a
-                              href={item.permalinkUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
-                            >
-                              <span>មើល Post</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
+                  {filteredInteractions.map((item) => {
+                    const ev = evaluateResponse(item, nowMs);
+                    return (
+                      <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-2.5 px-5 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
+                          {ev.customerTimeFull}
+                        </td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">
+                          {item.interactionType === 'chat' ? (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              Chat
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700">
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              Comment
+                            </span>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => onRequestDeleteInteraction(item)}
-                            className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
-                            aria-label={`លុបសកម្មភាពរបស់ ${item.actorName}`}
-                            title="លុប"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">
+                          <div className="font-medium text-slate-900">{item.actorName}</div>
+                          {item.replyToName && (
+                            <div className="text-[11px] text-indigo-700 mt-0.5">
+                              ↳ ឆ្លើយតបទៅ៖ {item.replyToName}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs max-w-[220px]">
+                          {item.responderName ? (
+                            <div>
+                              <div className="font-medium text-emerald-700 truncate">
+                                {item.responderName}
+                                {ev.replyTimeFull && (
+                                  <span className="font-mono tabular-nums text-[11px] text-slate-500 font-normal ml-1.5">
+                                    ({ev.replyTimeFull})
+                                  </span>
+                                )}
+                              </div>
+                              {item.replyMessage && (
+                                <div
+                                  className="text-[11px] text-slate-500 truncate mt-0.5"
+                                  title={item.replyMessage}
+                                >
+                                  {item.replyMessage}
+                                </div>
+                              )}
+                            </div>
+                          ) : item.replyToName ? (
+                            <span className="text-indigo-700">សកម្មភាពឆ្លើយតប</span>
+                          ) : (
+                            <div>
+                              <div className="text-red-700 font-medium">មិនទាន់ឆ្លើយតប</div>
+                              {ev.customerClock && (
+                                <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                                  រង់ចាំតាំងពី {ev.customerClock}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                          <div className={`font-medium ${getTierTextClass(ev.tier)}`}>
+                            {ev.statusLabel}
+                          </div>
+                          {ev.durationLabel && (
+                            <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                              {ev.isReplied ? `ឆ្លើយតបក្នុង ${ev.durationLabel}` : `ទុកចោល ${ev.durationLabel}`}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs text-slate-600 max-w-sm truncate" title={item.message}>
+                          {item.message || <span className="text-slate-400">—</span>}
+                        </td>
+                        <td className="py-2.5 px-5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {item.permalinkUrl && (
+                              <a
+                                href={item.permalinkUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                              >
+                                <span>មើល Post</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onRequestDeleteInteraction(item)}
+                              className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
+                              aria-label={`លុបសកម្មភាពរបស់ ${item.actorName}`}
+                              title="លុប"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

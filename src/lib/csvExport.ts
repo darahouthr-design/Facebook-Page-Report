@@ -1,4 +1,5 @@
 import type { DailyReport, PageInteraction } from '../types/report';
+import { evaluateResponse, formatExactDateTime } from './responseTime';
 
 function escapeCsvCell(value: string | number): string {
   const str = String(value);
@@ -41,25 +42,41 @@ export function exportReportsToCsv(reports: DailyReport[], filenamePrefix = 'fb-
 }
 
 export function exportInteractionsToCsv(pageName: string, interactions: PageInteraction[]): void {
+  const nowMs = Date.now();
   const headers = [
     'កាលបរិច្ឆេទ (Date)',
-    'ម៉ោង (Time)',
+    'ថ្ងៃ និងម៉ោងអ្នកប្រើប្រាស់ (User Time)',
     'ឈ្មោះ Page (Page Name)',
     'ប្រភេទ (Type)',
     'ឈ្មោះអ្នកប្រើប្រាស់ (User Name)',
+    'ឆ្លើយតបទៅ (Reply To)',
     'ខ្លឹមសារ (Message)',
+    'អ្នកឆ្លើយតប (Responder)',
+    'ម៉ោងឆ្លើយតប (Reply Time)',
+    'រយៈពេលឆ្លើយតប (Response Duration)',
+    'ស្ថានភាពឆ្លើយតប (Reply Status)',
+    'សារឆ្លើយតប (Reply Message)',
     'តំណភ្ជាប់ (Link)',
   ];
 
-  const rows = interactions.map((item) => [
-    escapeCsvCell(item.date),
-    escapeCsvCell(item.occurredAt ? item.occurredAt.slice(11, 16) : ''),
-    escapeCsvCell(pageName),
-    escapeCsvCell(item.interactionType === 'chat' ? 'Chat' : 'Comment'),
-    escapeCsvCell(item.actorName),
-    escapeCsvCell(item.message || ''),
-    escapeCsvCell(item.permalinkUrl || ''),
-  ]);
+  const rows = interactions.map((item) => {
+    const ev = evaluateResponse(item, nowMs);
+    return [
+      escapeCsvCell(item.date),
+      escapeCsvCell(formatExactDateTime(item.occurredAt, item.date)),
+      escapeCsvCell(pageName),
+      escapeCsvCell(item.interactionType === 'chat' ? 'Chat' : 'Comment'),
+      escapeCsvCell(item.actorName),
+      escapeCsvCell(item.replyToName || ''),
+      escapeCsvCell(item.message || ''),
+      escapeCsvCell(item.responderName || ''),
+      escapeCsvCell(item.repliedAt ? formatExactDateTime(item.repliedAt) : ''),
+      escapeCsvCell(ev.durationLabel || ''),
+      escapeCsvCell(ev.statusLabel || ''),
+      escapeCsvCell(item.replyMessage || ''),
+      escapeCsvCell(item.permalinkUrl || ''),
+    ];
+  });
 
   const csvContent =
     '\uFEFF' + [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');

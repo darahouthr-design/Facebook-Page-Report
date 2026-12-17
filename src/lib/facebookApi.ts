@@ -32,6 +32,11 @@ export interface SyncedPageInteraction {
   date: string;
   occurredAt: string;
   permalinkUrl: string;
+  responderId?: string;
+  responderName?: string;
+  replyMessage?: string;
+  repliedAt?: string;
+  replyToName?: string;
 }
 
 export interface SyncResponse {

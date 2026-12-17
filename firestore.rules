@@ -151,6 +151,11 @@ service cloud.firestore {
           'date',
           'occurredAt',
           'permalinkUrl',
+          'responderId',
+          'responderName',
+          'replyMessage',
+          'repliedAt',
+          'replyToName',
           'createdAt',
           'updatedAt'
         ])
@@ -177,6 +182,11 @@ service cloud.firestore {
         && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && (!('occurredAt' in data) || (data.occurredAt is string && data.occurredAt.size() <= 40))
         && (!('permalinkUrl' in data) || (data.permalinkUrl is string && data.permalinkUrl.size() <= 300))
+        && (!('responderId' in data) || (data.responderId is string && data.responderId.size() <= 64 && data.responderId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('responderName' in data) || (data.responderName is string && data.responderName.size() <= 120))
+        && (!('replyMessage' in data) || (data.replyMessage is string && data.replyMessage.size() <= 300))
+        && (!('repliedAt' in data) || (data.repliedAt is string && data.repliedAt.size() <= 40))
+        && (!('replyToName' in data) || (data.replyToName is string && data.replyToName.size() <= 120))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -277,7 +287,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['actorId', 'actorName', 'message', 'occurredAt', 'permalinkUrl', 'pageName', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['actorId', 'actorName', 'message', 'occurredAt', 'permalinkUrl', 'pageName', 'responderId', 'responderName', 'replyMessage', 'repliedAt', 'replyToName', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['pageName', 'updatedAt'])
         );
 

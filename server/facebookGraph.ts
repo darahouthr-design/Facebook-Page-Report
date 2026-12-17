@@ -39,6 +39,8 @@ interface GraphConversationsResponse extends GraphErrorPayload {
     };
     messages?: {
       data?: Array<{
+        id?: string;
+        created_time?: string;
         from?: {
           id?: string;
           name?: string;
@@ -316,6 +318,11 @@ export interface SyncedInteractionItem {
   date: string;
   occurredAt: string;
   permalinkUrl: string;
+  responderId: string;
+  responderName: string;
+  replyMessage: string;
+  repliedAt: string;
+  replyToName: string;
 }
 
 export async function fetchDailyPageMetrics(
@@ -368,14 +375,19 @@ export async function fetchDailyPageMetrics(
     const convVariants: Array<{ platform?: string; fields: string }> = [
       {
         platform: 'messenger',
-        fields: 'id,updated_time,participants,messages.limit(3){from,message},snippet',
+        fields:
+          'id,updated_time,participants,messages.limit(20){id,from,message,created_time},snippet',
       },
       {
         platform: 'messenger',
-        fields: 'id,updated_time,participants,messages.limit(3){from,message}',
+        fields: 'id,updated_time,participants,messages.limit(10){from,message,created_time}',
       },
       {
-        fields: 'id,updated_time,participants,messages.limit(3){from,message}',
+        platform: 'messenger',
+        fields: 'id,updated_time,participants,messages.limit(5){from,message,created_time}',
+      },
+      {
+        fields: 'id,updated_time,participants,messages.limit(5){from,message,created_time}',
       },
       {
         platform: 'messenger',
@@ -417,7 +429,8 @@ export async function fetchDailyPageMetrics(
           chatCounts.set(dateKey, (chatCounts.get(dateKey) ?? 0) + 1);
           const participants = conv.participants?.data ?? [];
           const senders = conv.senders?.data ?? [];
-          const msgSenders = (conv.messages?.data ?? [])
+          const rawMessages = conv.messages?.data ?? [];
+          const msgSenders = rawMessages
             .map((m) => m.from)
             .filter((f): f is { id?: string; name?: string } => Boolean(f));
           const visitor =
@@ -430,10 +443,135 @@ export async function fetchDailyPageMetrics(
             participants[0] ??
             senders[0] ??
             msgSenders[0];
+
+          const isSameAsVisitor = (id?: string, name?: string) => {
+            if (visitor?.id && id) return id === visitor.id;
+            if (visitor?.name && name) return name.trim() === visitor.name.trim();
+            return false;
+          };
+
+          const sortedMsgs = [...rawMessages].sort((a, b) => {
+            const ta = a.created_time ? Date.parse(a.created_time) : 0;
+            const tb = b.created_time ? Date.parse(b.created_time) : 0;
+            return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
+          });
+
+          const isVisitorMsg = (m: (typeof sortedMsgs)[number]) =>
+            Boolean(m.from && m.from.id !== fbPageId && isSameAsVisitor(m.from.id, m.from.name));
+
+          const isResponderMsg = (m: (typeof sortedMsgs)[number]) =>
+            Boolean(
+              m.from &&
+                (m.from.id === fbPageId ||
+                  (!isSameAsVisitor(m.from.id, m.from.name) && Boolean(m.from.name?.trim()))),
+            );
+
+          let customerTurnTime = conv.updated_time;
+          let chosenReplyMsg: (typeof sortedMsgs)[number] | undefined;
+          let visitorLatestMsg: (typeof sortedMsgs)[number] | undefined;
+          let hasUnrepliedTrailingCustomerMsg = false;
+
+          if (sortedMsgs.length > 0) {
+            const lastMsg = sortedMsgs[sortedMsgs.length - 1];
+            if (isVisitorMsg(lastMsg)) {
+              // Customer sent the latest message(s) and has NOT been replied to yet
+              hasUnrepliedTrailingCustomerMsg = true;
+              let startIdx = sortedMsgs.length - 1;
+              while (startIdx > 0 && isVisitorMsg(sortedMsgs[startIdx - 1])) {
+                startIdx -= 1;
+              }
+              customerTurnTime = sortedMsgs[startIdx].created_time || conv.updated_time;
+              for (let i = sortedMsgs.length - 1; i >= startIdx; i -= 1) {
+                if (sortedMsgs[i].message?.trim()) {
+                  visitorLatestMsg = sortedMsgs[i];
+                  break;
+                }
+              }
+            } else {
+              // Find the trailing responder block and the customer turn immediately before it
+              let replyBlockStart = sortedMsgs.length - 1;
+              while (replyBlockStart > 0 && isResponderMsg(sortedMsgs[replyBlockStart - 1])) {
+                replyBlockStart -= 1;
+              }
+              const replyBlock = sortedMsgs.slice(replyBlockStart);
+              const nonPageReplyInBlock = replyBlock.find(
+                (m) =>
+                  m.from &&
+                  m.from.id !== fbPageId &&
+                  !isSameAsVisitor(m.from.id, m.from.name) &&
+                  Boolean(m.from.name?.trim()),
+              );
+              chosenReplyMsg =
+                nonPageReplyInBlock ??
+                replyBlock.find((m) => Boolean(m.from?.name?.trim())) ??
+                replyBlock[0];
+
+              if (replyBlockStart > 0) {
+                let visitorEnd = replyBlockStart - 1;
+                while (visitorEnd >= 0 && !isVisitorMsg(sortedMsgs[visitorEnd])) {
+                  visitorEnd -= 1;
+                }
+                if (visitorEnd >= 0) {
+                  let visitorStart = visitorEnd;
+                  while (visitorStart > 0 && isVisitorMsg(sortedMsgs[visitorStart - 1])) {
+                    visitorStart -= 1;
+                  }
+                  customerTurnTime =
+                    sortedMsgs[visitorStart].created_time ||
+                    chosenReplyMsg?.created_time ||
+                    conv.updated_time;
+                  for (let i = visitorEnd; i >= visitorStart; i -= 1) {
+                    if (sortedMsgs[i].message?.trim()) {
+                      visitorLatestMsg = sortedMsgs[i];
+                      break;
+                    }
+                  }
+                } else {
+                  customerTurnTime = chosenReplyMsg?.created_time || conv.updated_time;
+                }
+              } else {
+                customerTurnTime = chosenReplyMsg?.created_time || conv.updated_time;
+              }
+            }
+          }
+
+          const fallbackOtherParticipant = hasUnrepliedTrailingCustomerMsg
+            ? undefined
+            : participants.find(
+                (p) =>
+                  p.id !== fbPageId &&
+                  !isSameAsVisitor(p.id, p.name) &&
+                  Boolean(p.name?.trim()),
+              ) ??
+              senders.find(
+                (s) =>
+                  s.id !== fbPageId &&
+                  !isSameAsVisitor(s.id, s.name) &&
+                  Boolean(s.name?.trim()),
+              );
+
+          const responderActor = hasUnrepliedTrailingCustomerMsg
+            ? undefined
+            : chosenReplyMsg?.from ?? fallbackOtherParticipant;
+          const responderName = (responderActor?.name || '').trim().slice(0, 120);
+          const responderId = sanitizeActorId(responderActor?.id);
+          const replyMessage = hasUnrepliedTrailingCustomerMsg
+            ? ''
+            : (chosenReplyMsg?.message || '').trim().slice(0, 300);
+          const repliedAt = hasUnrepliedTrailingCustomerMsg
+            ? ''
+            : (chosenReplyMsg?.created_time || '').trim().slice(0, 40);
+
+          const fallbackVisitorMsg = sortedMsgs
+            .slice()
+            .reverse()
+            .find((m) => m.from?.id !== fbPageId && Boolean(m.message?.trim()));
+
           const latestMsgText =
+            (visitorLatestMsg?.message || '').trim() ||
+            (fallbackVisitorMsg?.message || '').trim() ||
             (conv.snippet || '').trim() ||
-            (conv.messages?.data?.find((m) => m.from?.id !== fbPageId)?.message || '').trim() ||
-            (conv.messages?.data?.[0]?.message || '').trim();
+            (rawMessages[0]?.message || '').trim();
           const externalId = sanitizeSafeExternalId(`chat_${conv.id || `${dateKey}_${convPages}`}`);
           if (!seenExternalIds.has(externalId)) {
             seenExternalIds.add(externalId);
@@ -445,8 +583,13 @@ export async function fetchDailyPageMetrics(
               actorName: (visitor?.name || '').trim().slice(0, 120) || 'អតិថិជន Messenger',
               message: latestMsgText.slice(0, 300),
               date: dateKey,
-              occurredAt: conv.updated_time.slice(0, 40),
+              occurredAt: (customerTurnTime || conv.updated_time).slice(0, 40),
               permalinkUrl: '',
+              responderId,
+              responderName,
+              replyMessage,
+              repliedAt,
+              replyToName: '',
             });
           }
         } else if (earliestDate && dateKey < earliestDate) {
@@ -475,7 +618,33 @@ export async function fetchDailyPageMetrics(
       access_token: pageAccessToken,
     }).toString()}`;
 
-    const recordComment = (comment: GraphCommentNode, postPermalink: string) => {
+    const recordComment = (
+      comment: GraphCommentNode,
+      postPermalink: string,
+      parentAuthorName = '',
+    ) => {
+      const commentAuthorName =
+        (comment.from?.name || '').trim().slice(0, 120) || 'អ្នកប្រើប្រាស់ Facebook';
+      const commentAuthorId = comment.from?.id || '';
+      const childReplies = comment.comments?.data ?? [];
+
+      const nonSelfReplies = childReplies
+        .filter((reply) => {
+          const rName = (reply.from?.name || '').trim();
+          const rId = reply.from?.id || '';
+          if (!rName && !rId) return false;
+          if (commentAuthorId && rId) return rId !== commentAuthorId;
+          return rName !== commentAuthorName;
+        })
+        .sort((a, b) => {
+          const ta = a.created_time ? Date.parse(a.created_time) : 0;
+          const tb = b.created_time ? Date.parse(b.created_time) : 0;
+          return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
+        });
+
+      const userReply = nonSelfReplies.find((r) => r.from?.id !== fbPageId);
+      const bestReply = userReply ?? nonSelfReplies[0];
+
       if (comment.created_time) {
         const isPageSelf = Boolean(comment.from?.id && comment.from.id === fbPageId);
         const dateKey = toLocalDateKey(comment.created_time, tzOffsetMinutes);
@@ -491,19 +660,23 @@ export async function fetchDailyPageMetrics(
               interactionType: 'comment',
               externalId,
               actorId: sanitizeActorId(comment.from?.id),
-              actorName:
-                (comment.from?.name || '').trim().slice(0, 120) || 'អ្នកប្រើប្រាស់ Facebook',
+              actorName: commentAuthorName,
               message: (comment.message || '').trim().slice(0, 300),
               date: dateKey,
               occurredAt: comment.created_time.slice(0, 40),
               permalinkUrl: sanitizePermalink(comment.permalink_url) || postPermalink,
+              responderId: sanitizeActorId(bestReply?.from?.id),
+              responderName: (bestReply?.from?.name || '').trim().slice(0, 120),
+              replyMessage: (bestReply?.message || '').trim().slice(0, 300),
+              repliedAt: (bestReply?.created_time || '').trim().slice(0, 40),
+              replyToName: parentAuthorName.slice(0, 120),
             });
           }
         }
       }
 
-      for (const reply of comment.comments?.data ?? []) {
-        recordComment(reply, postPermalink);
+      for (const reply of childReplies) {
+        recordComment(reply, postPermalink, commentAuthorName);
       }
     };
 

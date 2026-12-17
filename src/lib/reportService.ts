@@ -157,6 +157,11 @@ export function subscribePageInteractions(
           date: String(d.date ?? ''),
           occurredAt: String(d.occurredAt ?? ''),
           permalinkUrl: String(d.permalinkUrl ?? ''),
+          responderId: String(d.responderId ?? ''),
+          responderName: String(d.responderName ?? ''),
+          replyMessage: String(d.replyMessage ?? ''),
+          repliedAt: String(d.repliedAt ?? ''),
+          replyToName: String(d.replyToName ?? ''),
           createdAt: d.createdAt ?? null,
           updatedAt: d.updatedAt ?? null,
         };
@@ -529,7 +534,20 @@ export async function applySyncedInteractionsToFirestore(
 
   const existingById = new Map<
     string,
-    Pick<PageInteraction, 'actorId' | 'actorName' | 'message' | 'occurredAt' | 'permalinkUrl' | 'pageName'>
+    Pick<
+      PageInteraction,
+      | 'actorId'
+      | 'actorName'
+      | 'message'
+      | 'occurredAt'
+      | 'permalinkUrl'
+      | 'pageName'
+      | 'responderId'
+      | 'responderName'
+      | 'replyMessage'
+      | 'repliedAt'
+      | 'replyToName'
+    >
   >();
   for (const item of existingInteractions) {
     existingById.set(item.id, item);
@@ -548,7 +566,25 @@ export async function applySyncedInteractionsToFirestore(
     date: string;
     occurredAt: string;
     permalinkUrl: string;
-    existing?: Pick<PageInteraction, 'actorId' | 'actorName' | 'message' | 'occurredAt' | 'permalinkUrl' | 'pageName'>;
+    responderId: string;
+    responderName: string;
+    replyMessage: string;
+    repliedAt: string;
+    replyToName: string;
+    existing?: Pick<
+      PageInteraction,
+      | 'actorId'
+      | 'actorName'
+      | 'message'
+      | 'occurredAt'
+      | 'permalinkUrl'
+      | 'pageName'
+      | 'responderId'
+      | 'responderName'
+      | 'replyMessage'
+      | 'repliedAt'
+      | 'replyToName'
+    >;
   }
 
   const candidates: PreparedInteraction[] = [];
@@ -578,6 +614,13 @@ export async function applySyncedInteractionsToFirestore(
     const message = sanitizeText(item.message || '', SCHEMA_LIMITS.NOTE_MAX);
     const occurredAt = sanitizeText(item.occurredAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX);
     const permalinkUrl = sanitizeText(item.permalinkUrl || '', SCHEMA_LIMITS.PERMALINK_MAX);
+    const responderId = (item.responderId || '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX);
+    const responderName = sanitizeText(item.responderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX);
+    const replyMessage = sanitizeText(item.replyMessage || '', SCHEMA_LIMITS.NOTE_MAX);
+    const repliedAt = sanitizeText(item.repliedAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX);
+    const replyToName = sanitizeText(item.replyToName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX);
     const fbPageId = sanitizeText(page.fbPageId, SCHEMA_LIMITS.FB_PAGE_ID_MAX);
     const interactionType = item.interactionType === 'chat' ? 'chat' : 'comment';
 
@@ -589,7 +632,12 @@ export async function applySyncedInteractionsToFirestore(
       existing.message === message &&
       existing.occurredAt === occurredAt &&
       existing.permalinkUrl === permalinkUrl &&
-      existing.pageName === pageName
+      existing.pageName === pageName &&
+      existing.responderId === responderId &&
+      existing.responderName === responderName &&
+      existing.replyMessage === replyMessage &&
+      existing.repliedAt === repliedAt &&
+      existing.replyToName === replyToName
     ) {
       continue;
     }
@@ -607,6 +655,11 @@ export async function applySyncedInteractionsToFirestore(
       date: item.date,
       occurredAt,
       permalinkUrl,
+      responderId,
+      responderName,
+      replyMessage,
+      repliedAt,
+      replyToName,
       existing,
     });
   }
@@ -648,6 +701,11 @@ export async function applySyncedInteractionsToFirestore(
               occurredAt: String(d.occurredAt ?? ''),
               permalinkUrl: String(d.permalinkUrl ?? ''),
               pageName: String(d.pageName ?? ''),
+              responderId: String(d.responderId ?? ''),
+              responderName: String(d.responderName ?? ''),
+              replyMessage: String(d.replyMessage ?? ''),
+              repliedAt: String(d.repliedAt ?? ''),
+              replyToName: String(d.replyToName ?? ''),
             };
           }
         }),
@@ -665,7 +723,12 @@ export async function applySyncedInteractionsToFirestore(
       c.existing.message === c.message &&
       c.existing.occurredAt === c.occurredAt &&
       c.existing.permalinkUrl === c.permalinkUrl &&
-      c.existing.pageName === c.pageName
+      c.existing.pageName === c.pageName &&
+      c.existing.responderId === c.responderId &&
+      c.existing.responderName === c.responderName &&
+      c.existing.replyMessage === c.replyMessage &&
+      c.existing.repliedAt === c.repliedAt &&
+      c.existing.replyToName === c.replyToName
     );
   });
 
@@ -686,6 +749,11 @@ export async function applySyncedInteractionsToFirestore(
           occurredAt: c.occurredAt,
           permalinkUrl: c.permalinkUrl,
           pageName: c.pageName,
+          responderId: c.responderId,
+          responderName: c.responderName,
+          replyMessage: c.replyMessage,
+          repliedAt: c.repliedAt,
+          replyToName: c.replyToName,
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -702,6 +770,11 @@ export async function applySyncedInteractionsToFirestore(
           date: c.date,
           occurredAt: c.occurredAt,
           permalinkUrl: c.permalinkUrl,
+          responderId: c.responderId,
+          responderName: c.responderName,
+          replyMessage: c.replyMessage,
+          repliedAt: c.repliedAt,
+          replyToName: c.replyToName,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
