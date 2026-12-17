@@ -101,7 +101,12 @@ export function OverviewView({
 }: OverviewViewProps) {
   const [selectedPageId, setSelectedPageId] = useState<string>('all');
   const [dateRange, setDateRange] = useState<DateRangeKey>('7d');
-  const [selectedInteractionPage, setSelectedInteractionPage] = useState<FacebookPage | null>(null);
+  const [interactionTypeFilter, setInteractionTypeFilter] = useState<'all' | 'comment' | 'chat'>('all');
+  const [interactionViewMode, setInteractionViewMode] = useState<'timeline' | 'people'>('timeline');
+  const [selectedInteractionModal, setSelectedInteractionModal] = useState<{
+    page: FacebookPage;
+    focusDate?: string;
+  } | null>(null);
 
   const today = getTodayDateString();
   const { start, end } = useMemo(() => getDateRangeBounds(dateRange), [dateRange]);
@@ -218,15 +223,87 @@ export function OverviewView({
     });
   }, [interactions, start, end, selectedPageId]);
 
-  const recentInteractions = useMemo(() => {
-    return filteredInteractions.slice(0, 15);
+  const interactionTypeCounts = useMemo(() => {
+    let comment = 0;
+    let chat = 0;
+    for (const item of filteredInteractions) {
+      if (item.interactionType === 'chat') chat += 1;
+      else comment += 1;
+    }
+    return { total: filteredInteractions.length, comment, chat };
   }, [filteredInteractions]);
+
+  const scopedInteractions = useMemo(() => {
+    if (interactionTypeFilter === 'all') return filteredInteractions;
+    return filteredInteractions.filter((item) => item.interactionType === interactionTypeFilter);
+  }, [filteredInteractions, interactionTypeFilter]);
+
+  const recentInteractions = useMemo(() => {
+    return scopedInteractions.slice(0, 15);
+  }, [scopedInteractions]);
 
   const pagesById = useMemo(() => {
     const map = new Map<string, FacebookPage>();
     pages.forEach((p) => map.set(p.id, p));
     return map;
   }, [pages]);
+
+  const recentPersonSummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        actorName: string;
+        pageName: string;
+        commentCount: number;
+        chatCount: number;
+        totalCount: number;
+        latestMessage: string;
+        latestOccurredAt: string;
+        latestDate: string;
+        latestPermalink: string;
+        items: PageInteraction[];
+      }
+    >();
+    for (const item of scopedInteractions) {
+      const displayPage = pagesById.get(item.pageId)?.name ?? item.pageName;
+      const actorKey = `${item.pageId}::${item.actorId || item.actorName}`;
+      const existing = map.get(actorKey);
+      const timeVal = item.occurredAt || item.date;
+      if (!existing) {
+        map.set(actorKey, {
+          key: actorKey,
+          actorName: item.actorName,
+          pageName: displayPage,
+          commentCount: item.interactionType === 'comment' ? 1 : 0,
+          chatCount: item.interactionType === 'chat' ? 1 : 0,
+          totalCount: 1,
+          latestMessage: item.message,
+          latestOccurredAt: item.occurredAt,
+          latestDate: item.date,
+          latestPermalink: item.permalinkUrl,
+          items: [item],
+        });
+      } else {
+        if (item.interactionType === 'comment') existing.commentCount += 1;
+        else existing.chatCount += 1;
+        existing.totalCount += 1;
+        existing.items.push(item);
+        const existingTimeVal = existing.latestOccurredAt || existing.latestDate;
+        if (timeVal > existingTimeVal) {
+          existing.latestOccurredAt = item.occurredAt;
+          existing.latestDate = item.date;
+          if (item.message) existing.latestMessage = item.message;
+          if (item.permalinkUrl) existing.latestPermalink = item.permalinkUrl;
+        }
+      }
+    }
+    return Array.from(map.values())
+      .sort((a, b) =>
+        (b.latestOccurredAt || b.latestDate).localeCompare(a.latestOccurredAt || a.latestDate),
+      )
+      .slice(0, 15);
+  }, [scopedInteractions, pagesById]);
 
   if (loading) {
     return (
@@ -535,7 +612,7 @@ export function OverviewView({
                         <div className="inline-flex items-center justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => setSelectedInteractionPage(page)}
+                            onClick={() => setSelectedInteractionModal({ page })}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
                           >
                             <Users className="w-3.5 h-3.5" />
@@ -642,7 +719,9 @@ export function OverviewView({
                           {pageObj && (
                             <button
                               type="button"
-                              onClick={() => setSelectedInteractionPage(pageObj)}
+                              onClick={() =>
+                                setSelectedInteractionModal({ page: pageObj, focusDate: report.date })
+                              }
                               className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 whitespace-nowrap shrink-0"
                             >
                               <Users className="w-3.5 h-3.5" />
@@ -679,62 +758,110 @@ export function OverviewView({
 
       {/* Automatic Commenter & Chatter Names Report */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-5 py-4 border-b border-slate-200">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              របាយការណ៍ឈ្មោះ «ឈ្មោះអ្នក Comment / Chat» (ស្វ័យប្រវត្តិ)
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              ទាញឈ្មោះអ្នកចូល Comment និង Chat ដោយស្វ័យប្រវត្តិក្នុងចន្លោះពេល {activeRangeLabel} (សរុប{' '}
-              <span className="font-mono tabular-nums font-medium text-slate-700">
-                {formatNumber(filteredInteractions.length)}
-              </span>{' '}
-              កំណត់ត្រា)
-            </p>
+        <div className="flex flex-col gap-3 px-5 py-4 border-b border-slate-200">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                របាយការណ៍ឈ្មោះ «ឈ្មោះអ្នក Comment និង អ្នក Chat» (ស្វ័យប្រវត្តិ)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                ទាញឈ្មោះអ្នក Comment (<span className="font-mono tabular-nums font-medium text-teal-700">{formatNumber(interactionTypeCounts.comment)}</span>) និង អ្នក Chat (<span className="font-mono tabular-nums font-medium text-blue-700">{formatNumber(interactionTypeCounts.chat)}</span>) ដោយស្វ័យប្រវត្តិ ({activeRangeLabel})
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  exportInteractionsToCsv(
+                    selectedPageId === 'all'
+                      ? 'គ្រប់ Page ទាំងអស់'
+                      : pagesById.get(selectedPageId)?.name ?? 'Page Facebook',
+                    scopedInteractions,
+                  )
+                }
+                disabled={scopedInteractions.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>ទាញយក CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onRequestDeleteAllInteractions(
+                    scopedInteractions,
+                    `${selectedPageId === 'all' ? 'គ្រប់ Page ទាំងអស់' : pagesById.get(selectedPageId)?.name ?? 'Page Facebook'} (${activeRangeLabel})`,
+                  )
+                }
+                disabled={scopedInteractions.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>លុបសកម្មភាពទាំងអស់</span>
+              </button>
+              <button
+                type="button"
+                onClick={onNavigateInteractions}
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
+              >
+                មើលរបាយការណ៍ឈ្មោះទាំងអស់
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                exportInteractionsToCsv(
-                  selectedPageId === 'all'
-                    ? 'គ្រប់ Page ទាំងអស់'
-                    : pagesById.get(selectedPageId)?.name ?? 'Page Facebook',
-                  filteredInteractions,
-                )
-              }
-              disabled={filteredInteractions.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>ទាញយក CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onRequestDeleteAllInteractions(
-                  filteredInteractions,
-                  `${selectedPageId === 'all' ? 'គ្រប់ Page ទាំងអស់' : pagesById.get(selectedPageId)?.name ?? 'Page Facebook'} (${activeRangeLabel})`,
-                )
-              }
-              disabled={filteredInteractions.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>លុបសកម្មភាពទាំងអស់</span>
-            </button>
-            <button
-              type="button"
-              onClick={onNavigateInteractions}
-              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
-            >
-              មើលរបាយការណ៍ឈ្មោះទាំងអស់
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {(
+                [
+                  { key: 'all', label: `ទាំងអស់ (${formatNumber(interactionTypeCounts.total)})` },
+                  { key: 'comment', label: `អ្នក Comment (${formatNumber(interactionTypeCounts.comment)})` },
+                  { key: 'chat', label: `អ្នក Chat (${formatNumber(interactionTypeCounts.chat)})` },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setInteractionTypeFilter(t.key)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    interactionTypeFilter === t.key
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setInteractionViewMode('timeline')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  interactionViewMode === 'timeline'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                បញ្ជីលម្អិត
+              </button>
+              <button
+                type="button"
+                onClick={() => setInteractionViewMode('people')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  interactionViewMode === 'people'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                សង្ខេបតាមឈ្មោះ
+              </button>
+            </div>
           </div>
         </div>
 
-        {recentInteractions.length === 0 ? (
+        {scopedInteractions.length === 0 ? (
           <div className="p-8 text-center space-y-2">
             <p className="text-sm font-medium text-slate-800">
               {syncing
@@ -746,6 +873,79 @@ export function OverviewView({
                 ? 'ប្រព័ន្ធនឹងទាញទិន្នន័យឈ្មោះដោយស្វ័យប្រវត្តិ ឬអ្នកអាចចុច «ទាញទិន្នន័យ FB» ខាងលើ។'
                 : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «គ្រប់គ្រង Page» ដើម្បីទាញឈ្មោះអ្នក Comment / Chat ដោយស្វ័យប្រវត្តិ។'}
             </p>
+          </div>
+        ) : interactionViewMode === 'people' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-5">ឈ្មោះអ្នកប្រើប្រាស់</th>
+                  <th className="py-2.5 px-4">ឈ្មោះ Page</th>
+                  <th className="py-2.5 px-4 text-right">Comment</th>
+                  <th className="py-2.5 px-4 text-right">Chat</th>
+                  <th className="py-2.5 px-4 text-right">សរុប</th>
+                  <th className="py-2.5 px-4">សារចុងក្រោយ</th>
+                  <th className="py-2.5 px-4">ពេលវេលាចុងក្រោយ</th>
+                  <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {recentPersonSummaries.map((person) => (
+                  <tr key={person.key} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-2.5 px-5 font-medium text-slate-900 whitespace-nowrap">
+                      {person.actorName}
+                    </td>
+                    <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                      {person.pageName}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
+                      {formatNumber(person.commentCount)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700">
+                      {formatNumber(person.chatCount)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
+                      {formatNumber(person.totalCount)}
+                    </td>
+                    <td
+                      className="py-2.5 px-4 text-xs text-slate-600 max-w-xs truncate"
+                      title={person.latestMessage}
+                    >
+                      {person.latestMessage || <span className="text-slate-400">—</span>}
+                    </td>
+                    <td className="py-2.5 px-4 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
+                      {formatDisplayDateTime(person.latestOccurredAt, person.latestDate)}
+                    </td>
+                    <td className="py-2.5 px-5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-2">
+                        {person.latestPermalink && (
+                          <a
+                            href={person.latestPermalink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                          >
+                            <span>មើល Post</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRequestDeleteAllInteractions(person.items, person.actorName)
+                          }
+                          className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
+                          aria-label={`លុបសកម្មភាពរបស់ ${person.actorName}`}
+                          title="លុប"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -823,18 +1023,19 @@ export function OverviewView({
         )}
       </div>
 
-      {selectedInteractionPage && (
+      {selectedInteractionModal && (
         <PageInteractionsModal
-          page={selectedInteractionPage}
+          page={selectedInteractionModal.page}
           interactions={interactions}
           initialRange={dateRange}
+          focusDate={selectedInteractionModal.focusDate}
           fbConnected={fbConnected}
           syncing={syncing}
           onSyncPage={onSyncPage}
           onAutoSyncPageRange={(page, days) => onAutoSyncRange(days, page.id)}
           onRequestDeleteInteraction={onRequestDeleteInteraction}
           onRequestDeleteAllInteractions={onRequestDeleteAllInteractions}
-          onClose={() => setSelectedInteractionPage(null)}
+          onClose={() => setSelectedInteractionModal(null)}
         />
       )}
     </div>

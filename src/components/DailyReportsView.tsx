@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Download, FilePlus2, Pencil, Search, Trash2 } from 'lucide-react';
+import { Download, FilePlus2, Pencil, Search, Trash2, Users } from 'lucide-react';
 import { exportReportsToCsv } from '../lib/csvExport';
 import { formatDisplayDate, formatNumber } from '../lib/dateUtils';
-import type { DailyReport, FacebookPage } from '../types/report';
+import type { DailyReport, FacebookPage, PageInteraction } from '../types/report';
 
 interface DailyReportsViewProps {
   pages: FacebookPage[];
   reports: DailyReport[];
+  interactions: PageInteraction[];
   loading: boolean;
   onOpenLogReport: (pageId?: string, date?: string) => void;
+  onInspectPageInteractions: (pageId: string, date: string) => void;
   onRequestDeleteReport: (report: DailyReport) => void;
   onRequestDeleteAllReports: (reports: DailyReport[]) => void;
 }
@@ -16,8 +18,10 @@ interface DailyReportsViewProps {
 export function DailyReportsView({
   pages,
   reports,
+  interactions,
   loading,
   onOpenLogReport,
+  onInspectPageInteractions,
   onRequestDeleteReport,
   onRequestDeleteAllReports,
 }: DailyReportsViewProps) {
@@ -58,6 +62,15 @@ export function DailyReportsView({
       { chats: 0, comments: 0 },
     );
   }, [filteredReports]);
+
+  const interactionCountByPageDate = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of interactions) {
+      const key = `${item.pageId}_${item.date}`;
+      map.set(key, (map.get(key) ?? 0) + 1);
+    }
+    return map;
+  }, [interactions]);
 
   if (loading) {
     return (
@@ -216,7 +229,21 @@ export function DailyReportsView({
                       {report.note || <span className="text-slate-400">—</span>}
                     </td>
                     <td className="py-2.5 px-5 text-right">
-                      <div className="inline-flex items-center gap-1">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onInspectPageInteractions(report.pageId, report.date)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                          title="មើលឈ្មោះអ្នក Comment / Chat"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>
+                            មើលឈ្មោះ
+                            {(interactionCountByPageDate.get(`${report.pageId}_${report.date}`) ?? 0) > 0
+                              ? ` (${formatNumber(interactionCountByPageDate.get(`${report.pageId}_${report.date}`) ?? 0)})`
+                              : ''}
+                          </span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => onOpenLogReport(report.pageId, report.date)}

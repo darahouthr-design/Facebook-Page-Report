@@ -31,6 +31,12 @@ interface GraphConversationsResponse extends GraphErrorPayload {
         name?: string;
       }>;
     };
+    senders?: {
+      data?: Array<{
+        id?: string;
+        name?: string;
+      }>;
+    };
   }>;
   paging?: {
     next?: string;
@@ -41,6 +47,7 @@ interface GraphCommentNode {
   id?: string;
   created_time?: string;
   message?: string;
+  permalink_url?: string;
   from?: {
     id?: string;
     name?: string;
@@ -225,7 +232,7 @@ export async function fetchDailyPageMetrics(
   // 1. Fetch active conversations (Chats) per day (optional if pages_messaging is unavailable)
   try {
     let convUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/conversations?${new URLSearchParams({
-      fields: 'id,updated_time,participants{id,name},snippet',
+      fields: 'id,updated_time,participants{id,name},senders{id,name},snippet',
       limit: '100',
       access_token: pageAccessToken,
     }).toString()}`;
@@ -246,7 +253,14 @@ export async function fetchDailyPageMetrics(
         if (dateSet.has(dateKey)) {
           chatCounts.set(dateKey, (chatCounts.get(dateKey) ?? 0) + 1);
           const participants = conv.participants?.data ?? [];
-          const visitor = participants.find((p) => p.id && p.id !== fbPageId) ?? participants[0];
+          const senders = conv.senders?.data ?? [];
+          const visitor =
+            participants.find((p) => p.id && p.id !== fbPageId && Boolean(p.name?.trim())) ??
+            senders.find((s) => s.id && s.id !== fbPageId && Boolean(s.name?.trim())) ??
+            participants.find((p) => p.id && p.id !== fbPageId) ??
+            senders.find((s) => s.id && s.id !== fbPageId) ??
+            participants[0] ??
+            senders[0];
           const externalId = sanitizeSafeExternalId(`chat_${conv.id || `${dateKey}_${convPages}`}`);
           if (!seenExternalIds.has(externalId)) {
             seenExternalIds.add(externalId);
@@ -283,7 +297,7 @@ export async function fetchDailyPageMetrics(
   try {
     let feedUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/feed?${new URLSearchParams({
       fields:
-        'id,created_time,permalink_url,comments.limit(100){id,created_time,from{id,name},message,comments.limit(50){id,created_time,from{id,name},message}}',
+        'id,created_time,permalink_url,comments.limit(100){id,created_time,from{id,name},message,permalink_url,comments.limit(50){id,created_time,from{id,name},message,permalink_url}}',
       limit: '25',
       access_token: pageAccessToken,
     }).toString()}`;
@@ -309,7 +323,7 @@ export async function fetchDailyPageMetrics(
               message: (comment.message || '').trim().slice(0, 300),
               date: dateKey,
               occurredAt: comment.created_time.slice(0, 40),
-              permalinkUrl: postPermalink,
+              permalinkUrl: sanitizePermalink(comment.permalink_url) || postPermalink,
             });
           }
         }
@@ -370,7 +384,16 @@ export async function fetchDailyPageMetrics(
     );
   }
 
-  interactions.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  const chatItems = interactions
+    .filter((i) => i.interactionType === 'chat')
+    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  const commentItems = interactions
+    .filter((i) => i.interactionType === 'comment')
+    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+
+  const balancedInteractions = [...chatItems.slice(0, 200), ...commentItems.slice(0, 200)].sort(
+    (a, b) => b.occurredAt.localeCompare(a.occurredAt),
+  );
 
   return {
     metrics: sortedDates.map((date) => ({
@@ -381,6 +404,6 @@ export async function fetchDailyPageMetrics(
       chatSynced,
       commentSynced,
     })),
-    interactions: interactions.slice(0, 400),
+    interactions: balancedInteractions.slice(0, 400),
   };
 }

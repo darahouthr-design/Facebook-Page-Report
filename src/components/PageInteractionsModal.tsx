@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { exportInteractionsToCsv } from '../lib/csvExport';
 import {
+  formatDisplayDate,
   formatDisplayDateTime,
   formatNumber,
   getDateRangeBounds,
@@ -24,6 +25,7 @@ interface PageInteractionsModalProps {
   page: FacebookPage | null;
   interactions: PageInteraction[];
   initialRange: DateRangeKey;
+  focusDate?: string;
   fbConnected: boolean;
   syncing: boolean;
   onSyncPage: (page: FacebookPage, days: number) => Promise<void>;
@@ -61,6 +63,7 @@ export function PageInteractionsModal({
   page,
   interactions,
   initialRange,
+  focusDate,
   fbConnected,
   syncing,
   onSyncPage,
@@ -70,9 +73,14 @@ export function PageInteractionsModal({
   onClose,
 }: PageInteractionsModalProps) {
   const [dateRange, setDateRange] = useState<DateRangeKey>(initialRange);
+  const [specificDate, setSpecificDate] = useState<string | null>(focusDate ?? null);
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    setSpecificDate(focusDate ?? null);
+  }, [page?.id, focusDate]);
 
   const { start, end } = useMemo(() => getDateRangeBounds(dateRange), [dateRange]);
   const daysToSync = dateRange === '1d' ? 2 : getDaysCountForRange(dateRange);
@@ -84,10 +92,12 @@ export function PageInteractionsModal({
 
   const pageInteractionsInRange = useMemo(() => {
     if (!page) return [];
-    return interactions.filter(
-      (item) => item.pageId === page.id && item.date >= start && item.date <= end,
-    );
-  }, [interactions, page, start, end]);
+    return interactions.filter((item) => {
+      if (item.pageId !== page.id) return false;
+      if (specificDate) return item.date === specificDate;
+      return item.date >= start && item.date <= end;
+    });
+  }, [interactions, page, specificDate, start, end]);
 
   const filteredInteractions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -190,8 +200,19 @@ export function PageInteractionsModal({
               <span>{page.category}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
-                {start} – {end}
+                {specificDate
+                  ? `ថ្ងៃ ${formatDisplayDate(specificDate)}`
+                  : `${formatDisplayDate(start)} – ${formatDisplayDate(end)}`}
               </span>
+              {specificDate && (
+                <button
+                  type="button"
+                  onClick={() => setSpecificDate(null)}
+                  className="text-blue-600 hover:text-blue-700 font-medium underline whitespace-nowrap"
+                >
+                  បង្ហាញគ្រប់ថ្ងៃ ({activeRangeLabel})
+                </button>
+              )}
             </p>
           </div>
           <button
@@ -212,9 +233,12 @@ export function PageInteractionsModal({
                 <button
                   key={opt.key}
                   type="button"
-                  onClick={() => setDateRange(opt.key)}
+                  onClick={() => {
+                    setSpecificDate(null);
+                    setDateRange(opt.key);
+                  }}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    dateRange === opt.key
+                    !specificDate && dateRange === opt.key
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
@@ -280,9 +304,9 @@ export function PageInteractionsModal({
               <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
                 {(
                   [
-                    { key: 'all', label: 'ទាំងអស់' },
-                    { key: 'comment', label: 'Comment' },
-                    { key: 'chat', label: 'Chat' },
+                    { key: 'all', label: `ទាំងអស់ (${pageInteractionsInRange.length})` },
+                    { key: 'comment', label: `អ្នក Comment (${stats.comments})` },
+                    { key: 'chat', label: `អ្នក Chat (${stats.chats})` },
                   ] as const
                 ).map((t) => (
                   <button

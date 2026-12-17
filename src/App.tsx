@@ -17,6 +17,7 @@ import { InteractionsView } from './components/InteractionsView';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
 import { PageFormModal } from './components/PageFormModal';
+import { PageInteractionsModal } from './components/PageInteractionsModal';
 import { PagesView } from './components/PagesView';
 import { ReportFormModal } from './components/ReportFormModal';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -164,6 +165,11 @@ function WorkspaceShell() {
     isOpen: boolean;
     editingPage: FacebookPage | null;
   }>({ isOpen: false, editingPage: null });
+
+  const [inspectInteractionsModal, setInspectInteractionsModal] = useState<{
+    page: FacebookPage;
+    focusDate?: string;
+  } | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'report'; report: DailyReport }
@@ -851,8 +857,15 @@ function WorkspaceShell() {
             <DailyReportsView
               pages={pages}
               reports={reports}
+              interactions={interactions}
               loading={loadingData}
               onOpenLogReport={handleOpenLogReport}
+              onInspectPageInteractions={(pageId, date) => {
+                const targetPage = pages.find((p) => p.id === pageId);
+                if (targetPage) {
+                  setInspectInteractionsModal({ page: targetPage, focusDate: date });
+                }
+              }}
               onRequestDeleteReport={(report) => setDeleteTarget({ kind: 'report', report })}
               onRequestDeleteAllReports={(items) =>
                 setDeleteTarget({ kind: 'reports-bulk', reports: items })
@@ -904,6 +917,7 @@ function WorkspaceShell() {
               onToggleActive={(page) => togglePageActive(page.id, !page.isActive)}
               onRequestDeletePage={(page) => setDeleteTarget({ kind: 'page', page })}
               onOpenLogReport={handleOpenLogReport}
+              onInspectPageInteractions={(page) => setInspectInteractionsModal({ page })}
             />
           )}
         </main>
@@ -927,6 +941,26 @@ function WorkspaceShell() {
         onClose={() => setPageModalState({ isOpen: false, editingPage: null })}
         onSubmit={handlePageSubmit}
       />
+
+      {inspectInteractionsModal && (
+        <PageInteractionsModal
+          page={inspectInteractionsModal.page}
+          interactions={interactions}
+          initialRange="30d"
+          focusDate={inspectInteractionsModal.focusDate}
+          fbConnected={Boolean(fbStatus?.connected)}
+          syncing={syncing}
+          onSyncPage={handleSyncSinglePage}
+          onAutoSyncPageRange={(page, days) => ensureRangeSynced(days, page.id)}
+          onRequestDeleteInteraction={(interaction) =>
+            setDeleteTarget({ kind: 'interaction', interaction })
+          }
+          onRequestDeleteAllInteractions={(items, label) =>
+            setDeleteTarget({ kind: 'interactions-bulk', interactions: items, label })
+          }
+          onClose={() => setInspectInteractionsModal(null)}
+        />
+      )}
 
       <ConfirmDeleteModal
         isOpen={deleteTarget !== null}

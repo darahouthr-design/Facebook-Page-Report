@@ -6,6 +6,7 @@ import {
   PauseCircle,
   Pencil,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { FacebookConnectPanel } from './FacebookConnectPanel';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
@@ -31,6 +32,7 @@ interface PagesViewProps {
   onToggleActive: (page: FacebookPage) => Promise<void>;
   onRequestDeletePage: (page: FacebookPage) => void;
   onOpenLogReport: (pageId: string, date: string) => void;
+  onInspectPageInteractions: (page: FacebookPage) => void;
 }
 
 export function PagesView({
@@ -52,6 +54,7 @@ export function PagesView({
   onToggleActive,
   onRequestDeletePage,
   onOpenLogReport,
+  onInspectPageInteractions,
 }: PagesViewProps) {
   const today = getTodayDateString();
 
@@ -184,6 +187,15 @@ export function PagesView({
                       </td>
                       <td className="py-3 px-5 text-right">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onInspectPageInteractions(page)}
+                            className="p-1.5 text-slate-500 hover:text-teal-700 hover:bg-teal-50 rounded-md transition-colors"
+                            aria-label={`មើលឈ្មោះអ្នក Comment / Chat របស់ ${page.name}`}
+                            title="មើលឈ្មោះអ្នក Comment / Chat"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => onOpenLogReport(page.id, today)}

@@ -115,12 +115,11 @@ export function InteractionsView({
     return map;
   }, [pages]);
 
-  const filteredInteractions = useMemo(() => {
+  const baseInteractions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return interactions.filter((item) => {
       if (item.date < start || item.date > end) return false;
       if (selectedPageId !== 'all' && item.pageId !== selectedPageId) return false;
-      if (typeFilter !== 'all' && item.interactionType !== typeFilter) return false;
       if (q) {
         const displayPage = pagesById.get(item.pageId)?.name ?? item.pageName;
         const hay = `${item.actorName} ${item.message} ${displayPage} ${item.date}`.toLowerCase();
@@ -128,7 +127,22 @@ export function InteractionsView({
       }
       return true;
     });
-  }, [interactions, start, end, selectedPageId, typeFilter, searchQuery, pagesById]);
+  }, [interactions, start, end, selectedPageId, searchQuery, pagesById]);
+
+  const typeCounts = useMemo(() => {
+    let comment = 0;
+    let chat = 0;
+    for (const item of baseInteractions) {
+      if (item.interactionType === 'chat') chat += 1;
+      else comment += 1;
+    }
+    return { total: baseInteractions.length, comment, chat };
+  }, [baseInteractions]);
+
+  const filteredInteractions = useMemo(() => {
+    if (typeFilter === 'all') return baseInteractions;
+    return baseInteractions.filter((item) => item.interactionType === typeFilter);
+  }, [baseInteractions, typeFilter]);
 
   const stats = useMemo(() => {
     let comments = 0;
@@ -341,9 +355,9 @@ export function InteractionsView({
             <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
               {(
                 [
-                  { key: 'all', label: 'ទាំងអស់' },
-                  { key: 'comment', label: 'Comment' },
-                  { key: 'chat', label: 'Chat' },
+                  { key: 'all', label: `ទាំងអស់ (${typeCounts.total})` },
+                  { key: 'comment', label: `អ្នក Comment (${typeCounts.comment})` },
+                  { key: 'chat', label: `អ្នក Chat (${typeCounts.chat})` },
                 ] as const
               ).map((t) => (
                 <button
