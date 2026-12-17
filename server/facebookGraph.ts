@@ -202,6 +202,7 @@ export interface DailyPageMetricResult {
   commentCount: number;
   chatSynced: boolean;
   commentSynced: boolean;
+  chatError?: string;
 }
 
 export interface SyncedInteractionItem {
@@ -251,12 +252,41 @@ export async function fetchDailyPageMetrics(
 
   // 1. Fetch active conversations (Chats) per day (optional if pages_messaging is unavailable)
   try {
-    let convUrl: string | null = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/conversations?${new URLSearchParams({
-      fields:
-        'id,updated_time,participants{id,name},senders{id,name},messages.limit(3){from{id,name},message},snippet',
-      limit: '50',
-      access_token: pageAccessToken,
-    }).toString()}`;
+    const buildConversationsUrl = (variant: { platform?: string; fields: string }) => {
+      const qs = new URLSearchParams({
+        fields: variant.fields,
+        limit: '50',
+        access_token: pageAccessToken,
+      });
+      if (variant.platform) {
+        qs.set('platform', variant.platform);
+      }
+      return `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/conversations?${qs.toString()}`;
+    };
+
+    const convVariants: Array<{ platform?: string; fields: string }> = [
+      {
+        platform: 'messenger',
+        fields: 'id,updated_time,participants,messages.limit(3){from,message},snippet',
+      },
+      {
+        platform: 'messenger',
+        fields: 'id,updated_time,participants,messages.limit(3){from,message}',
+      },
+      {
+        fields: 'id,updated_time,participants,messages.limit(3){from,message}',
+      },
+      {
+        platform: 'messenger',
+        fields: 'id,updated_time,participants',
+      },
+      {
+        fields: 'id,updated_time,participants',
+      },
+    ];
+
+    let variantIndex = 0;
+    let convUrl: string | null = buildConversationsUrl(convVariants[0]);
 
     let convPages = 0;
     while (convUrl && convPages < 5 && Date.now() < deadlineMs) {
@@ -264,7 +294,17 @@ export async function fetchDailyPageMetrics(
         await fetchGraphJson<GraphConversationsResponse>(convUrl);
       const body: GraphConversationsResponse = convRes.body;
       if (!convRes.ok || body.error) {
-        throw new Error(body.error?.message || 'មិនអាចទាញទិន្នន័យ Chat ពី Facebook Page បានទេ');
+        const errCode = body.error?.code;
+        const errMsg = body.error?.message || 'មិនអាចទាញទិន្នន័យ Chat ពី Facebook Page បានទេ';
+        const isFieldOrParamError =
+          convPages === 0 &&
+          (errCode === 100 || /nonexisting field|unsupported|invalid parameter/i.test(errMsg));
+        if (isFieldOrParamError && variantIndex + 1 < convVariants.length) {
+          variantIndex += 1;
+          convUrl = buildConversationsUrl(convVariants[variantIndex]);
+          continue;
+        }
+        throw new Error(errCode ? `(#${errCode}) ${errMsg}` : errMsg);
       }
 
       let hitOlderThanRange = false;
@@ -444,6 +484,7 @@ export async function fetchDailyPageMetrics(
       commentCount: commentCounts.get(date) ?? 0,
       chatSynced,
       commentSynced,
+      ...(chatSynced ? {} : chatErrorMsg ? { chatError: chatErrorMsg } : {}),
     })),
     interactions: balancedInteractions.slice(0, 400),
   };

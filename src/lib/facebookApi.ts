@@ -19,6 +19,7 @@ export interface SyncedPageMetric {
   commentCount: number;
   chatSynced?: boolean;
   commentSynced?: boolean;
+  chatError?: string;
 }
 
 export interface SyncedPageInteraction {

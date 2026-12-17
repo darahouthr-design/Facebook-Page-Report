@@ -225,7 +225,13 @@ export function FacebookConnectPanel({
       )}
 
       {syncMessage && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center gap-2">
+        <div
+          className={`p-3 rounded-lg text-xs flex items-center gap-2 border ${
+            syncMessage.includes('ចំណាំ') || syncMessage.includes('មិនទាន់អាច')
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{syncMessage}</span>
         </div>

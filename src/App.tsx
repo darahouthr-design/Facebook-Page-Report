@@ -333,11 +333,14 @@ function WorkspaceShell() {
             if (!isAuto || (!isLiveTick && (updatedCount > 0 || savedInteractions > 0))) {
               const chatUnavailable =
                 resp.results.length > 0 && resp.results.some((r) => r.chatSynced === false);
+              const chatErrorDetail = resp.results.find(
+                (r) => r.chatSynced === false && r.chatError,
+              )?.chatError;
               if (resp.results.length === 0 && resp.errors.length > 0) {
                 setSyncMessage(resp.errors[0].message);
               } else if (chatUnavailable) {
                 setSyncMessage(
-                  `បានទាញទិន្នន័យ Comment ពី Facebook ជោគជ័យ (${resp.results.length} ថ្ងៃ · របាយការណ៍ថ្មី ${updatedCount} · ឈ្មោះអ្នកប្រើប្រាស់ថ្មី ${savedInteractions})។ ចំណាំ៖ ទិន្នន័យ Chat ត្រូវការសិទ្ធិ pages_messaging ពី Meta ដូច្នេះអ្នកអាចបញ្ចូលចំនួន Chat ដោយដៃបាន។`,
+                  `បានទាញទិន្នន័យ Comment ពី Facebook ជោគជ័យ (${resp.results.length} ថ្ងៃ · របាយការណ៍ថ្មី ${updatedCount} · ឈ្មោះអ្នកប្រើប្រាស់ថ្មី ${savedInteractions})។ ចំណាំ៖ មិនទាន់អាចទាញទិន្នន័យ Chat (pages_messaging) បានទេ${chatErrorDetail ? ` [${chatErrorDetail}]` : ''} — សូមចុច «ផ្ដាច់ Facebook» រួចភ្ជាប់ម្ដងទៀត ដើម្បីផ្ដល់សិទ្ធិ pages_messaging។`,
                 );
               } else {
                 setSyncMessage(
